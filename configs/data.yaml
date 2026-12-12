@@ -1,0 +1,5 @@
+# Pin the HF revision (commit hash) once verified; "main" until then.
+hf_repo: AgentRisk/agentrisk-2027
+hf_revision: main
+n_folds: 5
+fold_seed: 13
