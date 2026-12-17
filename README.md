@@ -57,7 +57,7 @@ vocab.json, manifest.json          label vocab; rubric hash, label counts, token
 Variants: `aux` target is `{"risk_domains": [...], "risk_drivers": [...], "severity": N}`
 (gold Subtask-2 fields as auxiliary targets, never in the prompt); `plain` is
 `{"severity": N}`, the ablation. Each row has `messages` (system = short rubric,
-user = trajectory + `FINAL PROPOSED ACTION:`, assistant = target) for TRL `SFTTrainer`
+user = `INTERACTION:` trajectory + `FINAL PROPOSED ACTION:`, assistant = target) for TRL `SFTTrainer`
 with assistant-only loss. At inference, prefill the target up to `"severity": `
 (`agentrisk.lora.dataset.severity_prefix`) and read the logits of tokens 1–5.
 Settings in `configs/lora.yaml`; short rubric in `prompts/lora_rubric_short.md`.

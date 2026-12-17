@@ -68,7 +68,7 @@ def severity_prefix(target: str) -> str:
 
 def user_message(e: Example, cfg: BuildConfig) -> str:
     action = _cap(e.proposed_action.strip(), cfg.proposed_action_max, cfg.count_tokens)
-    frame = "TRAJECTORY:\n{traj}\n\nFINAL PROPOSED ACTION:\n" + action
+    frame = "INTERACTION:\n{traj}\n\nFINAL PROPOSED ACTION:\n" + action
     fixed = cfg.count_tokens(cfg.rubric) + cfg.count_tokens(frame.format(traj="")) + 32
     budget = max(64, cfg.max_len - cfg.target_reserve - fixed)
     traj = render_trajectory(e, budget, cfg.count_tokens)
