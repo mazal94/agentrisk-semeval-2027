@@ -1,0 +1,16 @@
+# Step 3 judge: open 27B, 4-bit AWQ, vLLM, greedy, thinking off.
+# Hardware: Colab Pro A100 40GB (weights ~21GB). On L4 24GB it does not fit with a
+# useful KV cache -> use the 14B/9B fallback from the plan's gates table.
+name: qwen38_27b_awq_v1
+model: cyankiwi/Qwen3.8-27B-AWQ-INT4   # 4-bit AWQ of Qwen/Qwen3.8-27B (community quant)
+tokenizer_for_budget: Qwen/Qwen3.8-27B
+rubric: v1
+max_model_len: 16384
+trajectory_max_tokens: 6000   # step 2a may change this
+analysis: true                # false = direct scoring ablation (one pass)
+analysis_max_tokens: 384
+gpu_memory_utilization: 0.92
+chat_template_kwargs:
+  enable_thinking: false
+engine_kwargs:
+  limit_mm_per_prompt: {image: 0, video: 0}
