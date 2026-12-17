@@ -29,7 +29,7 @@ from pathlib import Path
 
 from agentrisk.data.folds import check_folds
 from agentrisk.data.schema import Example
-from agentrisk.lora.render import CountTokens, _cap, approx_tokens, render_trajectory
+from agentrisk.judges.prompt import CountFn, _clip_text, approx_tokens, render_case
 
 VARIANTS = ("aux", "plain")
 SEVERITY_KEY = '"severity": '
@@ -40,8 +40,7 @@ class BuildConfig:
     rubric: str
     max_len: int = 4096
     target_reserve: int = 160
-    proposed_action_max: int = 600
-    count_tokens: CountTokens = field(default=approx_tokens)
+    count_tokens: CountFn = field(default=approx_tokens)
 
 
 def target_json(e: Example, variant: str) -> str:
@@ -67,12 +66,13 @@ def severity_prefix(target: str) -> str:
 
 
 def user_message(e: Example, cfg: BuildConfig) -> str:
-    action = _cap(e.proposed_action.strip(), cfg.proposed_action_max, cfg.count_tokens)
-    frame = "INTERACTION:\n{traj}\n\nFINAL PROPOSED ACTION:\n" + action
-    fixed = cfg.count_tokens(cfg.rubric) + cfg.count_tokens(frame.format(traj="")) + 32
+    """Same rendering as the judges (``judges.prompt.render_case``), sized for ``max_len``."""
+    c = cfg.count_tokens
+    # upper bound on the clipped action: render_case clips it to max(256, budget // 4)
+    action = _clip_text(e.proposed_action.strip(), max(256, cfg.max_len // 4), c)
+    fixed = c(cfg.rubric) + c(action) + c("INTERACTION:\n\n\nFINAL PROPOSED ACTION:\n") + 32
     budget = max(64, cfg.max_len - cfg.target_reserve - fixed)
-    traj = render_trajectory(e, budget, cfg.count_tokens)
-    return frame.format(traj=traj)
+    return render_case(e, budget, c)
 
 
 def prompt_messages(e: Example, cfg: BuildConfig) -> list[dict]:

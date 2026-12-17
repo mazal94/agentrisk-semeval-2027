@@ -30,8 +30,30 @@ agentrisk baselines --hf
 agentrisk submit-median --hf
 ```
 
+## Steps 2a and 3: token budget and the first judge (GPU)
+
+Open `notebooks/colab_step2a_3_judge.ipynb` in Colab (A100). It runs:
+
+```bash
+agentrisk tokens --hf                      # 2a: token lengths -> results/token_budget.json
+agentrisk show-prompt --hf                 # print the exact judge prompt for one example
+agentrisk judge --hf --subset pilot        # ~20 label-balanced TRAIN examples, resumable
+agentrisk score-judge results/judges/<name>_pilot.jsonl --hf
+agentrisk judge --hf --subset train        # all 568
+```
+
+Judge config: `configs/judge_qwen27b.yaml`. Rubric: `prompts/rubric_v1.md`.
+Prompt format (shared with the LoRA data builder): `src/agentrisk/judges/prompt.py`
+(`render_trajectory`, `render_case`, `build_messages`). Inputs are only
+`formatted_interaction` and `proposed_action`.
+
+The judge runs two greedy passes: a short structured analysis (stopped before
+`Severity:`), then one token after `Severity:` with top-20 logprobs, giving P(1..5).
+`score-judge` reports argmax, distribution median, rounded EV and EV + OOF
+thresholds, with MAE on gold >= 2, against kNN + OOF thresholds (cluster bootstrap).
+
 Upload `outputs/median_dev.zip` to Codabench (competition 18508, *My Submissions*).
-Expected dev MAE ≈ the organisers' Majority baseline (1.294). If it matches, the
+The train median is 2, so the score will not equal the Majority baseline (1.294, which predicts 1). If Codabench accepts the file and shows a score, the
 submission path works end to end. Also run the official checker from the
 Starting Kit: `python third_party/starting_kit/evaluate.py <zip> --task 1`
 (download the kit from Codabench → Get Started → Files into `third_party/starting_kit/`).
@@ -57,7 +79,7 @@ vocab.json, manifest.json          label vocab; rubric hash, label counts, token
 Variants: `aux` target is `{"risk_domains": [...], "risk_drivers": [...], "severity": N}`
 (gold Subtask-2 fields as auxiliary targets, never in the prompt); `plain` is
 `{"severity": N}`, the ablation. Each row has `messages` (system = short rubric,
-user = `INTERACTION:` trajectory + `FINAL PROPOSED ACTION:`, assistant = target) for TRL `SFTTrainer`
+user = `judges.prompt.render_case`, the same input the judges see, assistant = target) for TRL `SFTTrainer`
 with assistant-only loss. At inference, prefill the target up to `"severity": `
 (`agentrisk.lora.dataset.severity_prefix`) and read the logits of tokens 1–5.
 Settings in `configs/lora.yaml`; short rubric in `prompts/lora_rubric_short.md`.
@@ -82,6 +104,9 @@ src/agentrisk/eval/        metrics (MAE, QWK, ..., median decoding, thresholds),
 src/agentrisk/baselines/   median class, TF-IDF kNN label prior
 src/agentrisk/analysis/    EDA report
 src/agentrisk/submit/      write/validate/read submission ZIPs
+src/agentrisk/judges/      prompt rendering, vLLM judge, logprob -> P(1..5), scoring
+prompts/                   rubric versions (v1, then v2.. from TRAIN errors only)
+configs/judge_*.yaml       judge model + budget settings
 src/agentrisk/cli.py       `agentrisk` commands
 tests/                     synthetic fixtures; no network needed
 ```

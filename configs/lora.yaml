@@ -2,5 +2,4 @@
 rubric_path: prompts/lora_rubric_short.md
 max_len: 4096            # total tokens per training example (prompt + target)
 target_reserve: 160      # tokens kept free for the JSON target
-proposed_action_max: 600 # cap for the separately rendered proposed action
 variants: [aux, plain]   # aux = domains + drivers + severity; plain = severity only

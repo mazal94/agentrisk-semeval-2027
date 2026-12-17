@@ -19,14 +19,14 @@ from agentrisk.data.load import load_hf, load_local, select
 from agentrisk.data.schema import Example
 from agentrisk.eval.bootstrap import paired_bootstrap
 from agentrisk.eval.metrics import apply_thresholds, fit_thresholds, report
+from agentrisk.paths import repo_root
 from agentrisk.submit.write import write_submission
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def _cfg() -> dict:
-    return yaml.safe_load((ROOT / "configs" / "data.yaml").read_text())
+    return yaml.safe_load((repo_root() / "configs" / "data.yaml").read_text())
 
 
 def _load(data_dir: Path | None, hf: bool) -> list[Example]:
@@ -161,6 +161,126 @@ def submit_median(
     typer.echo(f"wrote {path} ({len(target)} rows, all = {m})")
 
 
+def _judge_cfg(path: Path) -> dict:
+    return yaml.safe_load(path.read_text())
+
+
+JudgeCfg = typer.Option(Path("configs/judge_qwen27b.yaml"), help="Judge config")
+JudgeOut = typer.Option(None, help="Default: results/judges/<name>_<subset>.jsonl")
+
+
+@app.command()
+def tokens(
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    config: Path = JudgeCfg,
+    approx: bool = typer.Option(False, help="~4 chars/token instead of the real tokenizer"),
+    out: Path = Path("results/token_budget.json"),
+) -> None:
+    """Step 2a: token lengths of trajectories and full judge prompts (TRAIN only)."""
+    from agentrisk.analysis.tokens import token_budget, truncation_check  # noqa: PLC0415
+    from agentrisk.judges.prompt import approx_tokens, load_rubric  # noqa: PLC0415
+
+    cfg = _judge_cfg(config)
+    train = select(_load(data_dir, hf), "train")
+    if approx:
+        count = approx_tokens
+    else:
+        from transformers import AutoTokenizer  # noqa: PLC0415
+
+        tok = AutoTokenizer.from_pretrained(cfg.get("tokenizer_for_budget", cfg["model"]))
+        count = lambda t: len(tok.encode(t, add_special_tokens=False))  # noqa: E731
+    res = token_budget(train, load_rubric(cfg.get("rubric", "v1")), count)
+    res["truncation"] = [truncation_check(train, c, count) for c in (4096, 6000, 8192)]
+    res["tokenizer"] = "approx" if approx else cfg.get("tokenizer_for_budget", cfg["model"])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(res, indent=1), encoding="utf-8")
+    typer.echo(json.dumps(res, indent=1))
+
+
+@app.command("show-prompt")
+def show_prompt(
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    config: Path = JudgeCfg,
+    example_id: str = typer.Option(None, help="Default: first train example"),
+) -> None:
+    """Print the judge prompt for one TRAIN example (approx token counting)."""
+    from agentrisk.judges.prompt import build_messages, load_rubric  # noqa: PLC0415
+
+    cfg = _judge_cfg(config)
+    train = select(_load(data_dir, hf), "train")
+    ex = next(e for e in train if example_id in (None, e.example_id))
+    for m in build_messages(ex, load_rubric(cfg.get("rubric", "v1")), cfg["trajectory_max_tokens"]):
+        typer.echo(f"===== {m['role']} =====\n{m['content']}\n")
+
+
+@app.command()
+def judge(
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    config: Path = JudgeCfg,
+    subset: str = typer.Option("pilot", help="pilot (about 20, label-balanced) | train"),
+    limit: int = typer.Option(0, help="Score only the first N of the subset (speed test)"),
+    out: Path | None = JudgeOut,
+    batch_size: int = 32,
+) -> None:
+    """Step 3: run a vLLM judge on TRAIN (GPU). Resumable: re-run to continue."""
+    from agentrisk.judges.score import pilot_ids  # noqa: PLC0415
+    from agentrisk.judges.vllm_judge import VLLMJudge  # noqa: PLC0415
+
+    cfg = _judge_cfg(config)
+    train = select(_load(data_dir, hf), "train")  # never dev: lockbox
+    if subset == "pilot":
+        keep = set(pilot_ids(train))
+        exs = [e for e in train if e.example_id in keep]
+    elif subset == "train":
+        exs = train
+    else:
+        raise typer.BadParameter("subset must be pilot or train")
+    if limit:
+        exs = exs[:limit]
+    out = out or Path(f"results/judges/{cfg['name']}_{subset}.jsonl")
+    stats = VLLMJudge(cfg).run(exs, out, batch_size)
+    stats_path = out.with_suffix(".stats.json")
+    stats_path.write_text(json.dumps(stats, indent=1), encoding="utf-8")
+    typer.echo(json.dumps(stats, indent=1))
+
+
+@app.command("score-judge")
+def score_judge_cmd(
+    preds: Path,
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    folds_path: Path = Path("data/folds.json"),
+    k: int = 8,
+) -> None:
+    """Score a judge's predictions on TRAIN vs the kNN + OOF thresholds baseline."""
+    from agentrisk.judges.base import read_predictions  # noqa: PLC0415
+    from agentrisk.judges.score import oof_thresholds, score_judge  # noqa: PLC0415
+
+    train = select(_load(data_dir, hf), "train")
+    a = load_folds(folds_path)
+    ids = [e.example_id for e in train]
+    y = np.array([e.risk_severity for e in train])
+    knn = _cv_scores(train, a, lambda tr, va: knn_scores(tr, va, k))
+    knn_th = oof_thresholds(np.array([knn[i] for i in ids]), y, np.array([a[i] for i in ids]))
+    res = score_judge(
+        read_predictions(preds), train, a, dict(zip(ids, knn_th.tolist(), strict=True))
+    )
+    out = preds.with_suffix(".score.json")
+    out.write_text(json.dumps(res, indent=1), encoding="utf-8")
+    for name, r in res.items():
+        if isinstance(r, dict) and "mae" in r:
+            typer.echo(
+                f"{name:20s} MAE {r['mae']:.3f}  MAE(gold>=2) {r.get('mae_gold_ge2') or 0:.3f}  "
+                f"acc {r['accuracy']:.3f}  QWK {r['qwk']:.3f}"
+            )
+    if "bootstrap_best_vs_baseline" in res:
+        typer.echo(f"bootstrap vs kNN: {res['bootstrap_best_vs_baseline']}")
+    typer.echo(f"parse rate {res['parse_rate']:.2f}; wrote {out}")
+
+
 @app.command("lora-data")
 def lora_data(
     data_dir: Path | None = DataDir,
@@ -179,10 +299,10 @@ def lora_data(
     ),
 ) -> None:
     """Step 7b: per-fold chat JSONL for QLoRA (variants: aux, plain)."""
+    from agentrisk.judges.prompt import approx_tokens  # noqa: PLC0415
     from agentrisk.lora.dataset import BuildConfig, build  # noqa: PLC0415
-    from agentrisk.lora.render import approx_tokens  # noqa: PLC0415
 
-    lc = yaml.safe_load(config.read_text())
+    lc = yaml.safe_load((config if config.exists() else repo_root() / config).read_text())
     count = approx_tokens
     if tokenizer:
         from transformers import AutoTokenizer  # noqa: PLC0415
@@ -191,10 +311,9 @@ def lora_data(
         count = lambda text: len(tok(text, add_special_tokens=False)["input_ids"])  # noqa: E731
 
     cfg = BuildConfig(
-        rubric=(ROOT / lc["rubric_path"]).read_text(encoding="utf-8").strip(),
+        rubric=(repo_root() / lc["rubric_path"]).read_text(encoding="utf-8").strip(),
         max_len=lc["max_len"],
         target_reserve=lc["target_reserve"],
-        proposed_action_max=lc["proposed_action_max"],
         count_tokens=count,
     )
     if predict_split == "dev":

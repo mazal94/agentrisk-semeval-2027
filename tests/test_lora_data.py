@@ -2,8 +2,8 @@ import json
 
 from agentrisk.data.folds import make_folds
 from agentrisk.data.load import select
+from agentrisk.judges.prompt import approx_tokens, render_case, render_trajectory
 from agentrisk.lora.dataset import BuildConfig, build, record, severity_prefix, target_json
-from agentrisk.lora.render import approx_tokens, render_trajectory
 
 SENTINEL = "ZZ_SENTINEL_DOMAIN_ZZ"
 
@@ -93,3 +93,9 @@ def test_system_prompt_identical(examples, tmp_path):
     build(train, make_folds(train, n_folds=4, seed=1), _cfg(), tmp_path, ["aux"])
     rows = [json.loads(x) for x in (tmp_path / "aux" / "full" / "train.jsonl").open()]
     assert len({r["messages"][0]["content"] for r in rows}) == 1
+
+
+def test_user_message_matches_judge_rendering(examples):
+    # short example, so no truncation: LoRA input must equal the judge's render_case
+    r = record(examples[4], _cfg(), "aux", 0)
+    assert r["messages"][1]["content"] == render_case(examples[4], 4096, approx_tokens)
