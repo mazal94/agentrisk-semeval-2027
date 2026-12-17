@@ -53,7 +53,7 @@ The judge runs two greedy passes: a short structured analysis (stopped before
 thresholds, with MAE on gold >= 2, against kNN + OOF thresholds (cluster bootstrap).
 
 Upload `outputs/median_dev.zip` to Codabench (competition 18508, *My Submissions*).
-Expected dev MAE ≈ the organisers' Majority baseline (1.294). If it matches, the
+The train median is 2, so the score will not equal the Majority baseline (1.294, which predicts 1). If Codabench accepts the file and shows a score, the
 submission path works end to end. Also run the official checker from the
 Starting Kit: `python third_party/starting_kit/evaluate.py <zip> --task 1`
 (download the kit from Codabench → Get Started → Files into `third_party/starting_kit/`).
