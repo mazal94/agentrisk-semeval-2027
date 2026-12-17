@@ -46,6 +46,19 @@ def dist_from_logprobs(top: Mapping[str, float]) -> list[float]:
     return [v / z for v in vals]
 
 
+def level_position(steps: list[tuple[Mapping[str, float], str]]) -> Mapping[str, float]:
+    """Pick the generated position where the level digit is decided.
+
+    `steps` is [(top_logprobs, sampled_token_text), ...] for the tokens generated
+    after "Severity:". Whitespace-only tokens are skipped; the first other position
+    is the one whose logprobs hold the 1..5 distribution.
+    """
+    for top, sampled in steps:
+        if sampled.strip():
+            return top
+    return steps[0][0] if steps else {}
+
+
 _SEV_RE = re.compile(r"Severity:\s*([1-5])")
 
 

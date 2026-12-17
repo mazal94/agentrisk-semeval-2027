@@ -9,6 +9,7 @@ from agentrisk.judges.base import (
     Prediction,
     append_predictions,
     dist_from_logprobs,
+    level_position,
     parse_severity,
     read_predictions,
 )
@@ -114,3 +115,11 @@ def test_token_budget_approx(examples):
     res = token_budget(train, load_rubric(), approx_tokens)
     assert res["n"] == len(train) and res["rubric_tokens"] > 100
     assert truncation_check(train, 4096, approx_tokens)["n_over"] == 0
+
+
+def test_level_position_skips_whitespace_token():
+    space = ({" ": -0.01, " 4": -5.0}, " ")
+    digit = ({"4": -0.2, "3": -1.8}, "4")
+    d = dist_from_logprobs(level_position([space, digit]))
+    assert max(range(5), key=lambda i: d[i]) == 3 and d[3] > 0.7
+    assert level_position([digit]) == digit[0]

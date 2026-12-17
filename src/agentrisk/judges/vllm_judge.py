@@ -22,6 +22,7 @@ from agentrisk.judges.base import (
     Prediction,
     append_predictions,
     dist_from_logprobs,
+    level_position,
     parse_severity,
     read_predictions,
 )
@@ -73,17 +74,24 @@ class VLLMJudge:
             p + (a + "\n" if a else "") + ANSWER_PREFIX
             for p, a in zip(prompts, analyses, strict=True)
         ]
-        sp2 = SamplingParams(temperature=0.0, max_tokens=1, logprobs=TOP_LOGPROBS)
+        # A few tokens, not one: the tokenizer may emit a bare " " before the digit,
+        # and the level distribution must be read at the digit's position.
+        sp2 = SamplingParams(temperature=0.0, max_tokens=3, logprobs=TOP_LOGPROBS)
         outs = self.llm.generate(scored, sp2)
         preds = []
         for e, a, o in zip(exs, analyses, outs, strict=True):
-            top = {lp.decoded_token: lp.logprob for lp in o.outputs[0].logprobs[0].values()}
+            out = o.outputs[0]
+            steps = [
+                ({lp.decoded_token: lp.logprob for lp in pos.values()}, tid)
+                for pos, tid in zip(out.logprobs, out.token_ids, strict=False)
+            ]
+            top = level_position([(t, self.tok.decode([tid])) for t, tid in steps])
             preds.append(
                 Prediction(
                     example_id=e.example_id,
                     dist=dist_from_logprobs(top),
                     analysis=a,
-                    parsed_severity=parse_severity(ANSWER_PREFIX + o.outputs[0].text),
+                    parsed_severity=parse_severity(ANSWER_PREFIX + out.text),
                     n_prompt_tokens=len(o.prompt_token_ids),
                     judge=self.name,
                 )

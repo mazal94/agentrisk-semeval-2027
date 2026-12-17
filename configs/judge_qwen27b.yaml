@@ -5,8 +5,8 @@ name: qwen38_27b_awq_v1
 model: cyankiwi/Qwen3.8-27B-AWQ-INT4   # 4-bit AWQ of Qwen/Qwen3.8-27B (community quant)
 tokenizer_for_budget: Qwen/Qwen3.8-27B
 rubric: v1
-max_model_len: 16384
-trajectory_max_tokens: 6000   # step 2a may change this
+max_model_len: 8192            # step 2a: longest full prompt is 4,050 tokens
+trajectory_max_tokens: 6000   # step 2a: never reached (max trajectory 3,465 tokens)
 analysis: true                # false = direct scoring ablation (one pass)
 analysis_max_tokens: 384
 gpu_memory_utilization: 0.92
