@@ -224,12 +224,16 @@ def judge(
     limit: int = typer.Option(0, help="Score only the first N of the subset (speed test)"),
     out: Path | None = JudgeOut,
     batch_size: int = 32,
+    rubric: str = typer.Option("", help="Override the config's rubric, e.g. v2"),
 ) -> None:
     """Step 3: run a vLLM judge on TRAIN (GPU). Resumable: re-run to continue."""
     from agentrisk.judges.score import pilot_ids  # noqa: PLC0415
     from agentrisk.judges.vllm_judge import VLLMJudge  # noqa: PLC0415
 
     cfg = _judge_cfg(config)
+    if rubric:
+        cfg["name"] = cfg["name"].rsplit("_v", 1)[0] + "_" + rubric
+        cfg["rubric"] = rubric
     train = select(_load(data_dir, hf), "train")  # never dev: lockbox
     if subset == "pilot":
         keep = set(pilot_ids(train))
@@ -254,6 +258,7 @@ def score_judge_cmd(
     hf: bool = Hf,
     folds_path: Path = Path("data/folds.json"),
     k: int = 8,
+    only_folds: str = typer.Option("", help="Report only these folds, e.g. 3,4"),
 ) -> None:
     """Score a judge's predictions on TRAIN vs the kNN + OOF thresholds baseline."""
     from agentrisk.judges.base import read_predictions  # noqa: PLC0415
@@ -265,10 +270,13 @@ def score_judge_cmd(
     y = np.array([e.risk_severity for e in train])
     knn = _cv_scores(train, a, lambda tr, va: knn_scores(tr, va, k))
     knn_th = oof_thresholds(np.array([knn[i] for i in ids]), y, np.array([a[i] for i in ids]))
-    res = score_judge(
-        read_predictions(preds), train, a, dict(zip(ids, knn_th.tolist(), strict=True))
-    )
-    out = preds.with_suffix(".score.json")
+    p = read_predictions(preds)
+    if only_folds:
+        keep = {int(f) for f in only_folds.split(",")}
+        p = {i: v for i, v in p.items() if a.get(i) in keep}
+    res = score_judge(p, train, a, dict(zip(ids, knn_th.tolist(), strict=True)))
+    suffix = f".folds{only_folds.replace(',', '')}.score.json" if only_folds else ".score.json"
+    out = preds.with_suffix(suffix)
     out.write_text(json.dumps(res, indent=1), encoding="utf-8")
     for name, r in res.items():
         if isinstance(r, dict) and "mae" in r:
