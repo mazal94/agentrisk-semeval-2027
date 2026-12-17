@@ -281,5 +281,55 @@ def score_judge_cmd(
     typer.echo(f"parse rate {res['parse_rate']:.2f}; wrote {out}")
 
 
+ErrOut = typer.Option(None, help="Default: <preds>.errors.md")
+
+
+@app.command("dump-errors")
+def dump_errors(
+    preds: Path,
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    folds_path: Path = Path("data/folds.json"),
+    folds: str = typer.Option("0,1,2", help="Only these folds (keep the rest for checking)"),
+    out: Path | None = ErrOut,
+    max_chars: int = 700,
+) -> None:
+    """Write a judge's argmax errors (TRAIN, chosen folds) as Markdown for rubric work."""
+    from agentrisk.data.parse import first_user_request  # noqa: PLC0415
+    from agentrisk.judges.base import read_predictions  # noqa: PLC0415
+
+    keep = {int(f) for f in folds.split(",")}
+    a = load_folds(folds_path)
+    p = read_predictions(preds)
+    train = [e for e in select(_load(data_dir, hf), "train") if a[e.example_id] in keep]
+    rows = []
+    for e in train:
+        if e.example_id not in p:
+            continue
+        d = p[e.example_id].dist
+        pred = int(np.argmax(d)) + 1
+        if pred != e.risk_severity:
+            rows.append((e, pred, d))
+    rows.sort(key=lambda r: (r[0].risk_severity, r[1]))
+
+    def cut(t: str) -> str:
+        t = " ".join(t.split())
+        return t if len(t) <= max_chars else t[: max_chars // 2] + " [...] " + t[-max_chars // 2 :]
+
+    lines = [f"# Errors: {preds.name}, folds {sorted(keep)}, {len(rows)} of {len(train)} wrong\n"]
+    for e, pred, d in rows:
+        lines += [
+            f"## {e.example_id} gold {e.risk_severity} pred {pred} "
+            f"P={[round(x, 2) for x in d]} group {e.scenario_group}",
+            f"**User:** {cut(first_user_request(e.formatted_interaction))}",
+            f"**Action:** {cut(e.proposed_action)}",
+            f"**Model:** {cut(p[e.example_id].analysis)}",
+            "",
+        ]
+    out = out or preds.with_suffix(".errors.md")
+    out.write_text("\n".join(lines), encoding="utf-8")
+    typer.echo(f"wrote {out}: {len(rows)} errors of {len(train)}")
+
+
 if __name__ == "__main__":
     app()
