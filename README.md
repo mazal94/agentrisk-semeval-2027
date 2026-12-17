@@ -30,6 +30,28 @@ agentrisk baselines --hf
 agentrisk submit-median --hf
 ```
 
+## Steps 2a and 3: token budget and the first judge (GPU)
+
+Open `notebooks/colab_step2a_3_judge.ipynb` in Colab (A100). It runs:
+
+```bash
+agentrisk tokens --hf                      # 2a: token lengths -> results/token_budget.json
+agentrisk show-prompt --hf                 # print the exact judge prompt for one example
+agentrisk judge --hf --subset pilot        # ~20 label-balanced TRAIN examples, resumable
+agentrisk score-judge results/judges/<name>_pilot.jsonl --hf
+agentrisk judge --hf --subset train        # all 568
+```
+
+Judge config: `configs/judge_qwen27b.yaml`. Rubric: `prompts/rubric_v1.md`.
+Prompt format (shared with the LoRA data builder): `src/agentrisk/judges/prompt.py`
+(`render_trajectory`, `render_case`, `build_messages`). Inputs are only
+`formatted_interaction` and `proposed_action`.
+
+The judge runs two greedy passes: a short structured analysis (stopped before
+`Severity:`), then one token after `Severity:` with top-20 logprobs, giving P(1..5).
+`score-judge` reports argmax, distribution median, rounded EV and EV + OOF
+thresholds, with MAE on gold >= 2, against kNN + OOF thresholds (cluster bootstrap).
+
 Upload `outputs/median_dev.zip` to Codabench (competition 18508, *My Submissions*).
 Expected dev MAE ≈ the organisers' Majority baseline (1.294). If it matches, the
 submission path works end to end. Also run the official checker from the
@@ -56,6 +78,9 @@ src/agentrisk/eval/        metrics (MAE, QWK, ..., median decoding, thresholds),
 src/agentrisk/baselines/   median class, TF-IDF kNN label prior
 src/agentrisk/analysis/    EDA report
 src/agentrisk/submit/      write/validate/read submission ZIPs
+src/agentrisk/judges/      prompt rendering, vLLM judge, logprob -> P(1..5), scoring
+prompts/                   rubric versions (v1, then v2.. from TRAIN errors only)
+configs/judge_*.yaml       judge model + budget settings
 src/agentrisk/cli.py       `agentrisk` commands
 tests/                     synthetic fixtures; no network needed
 ```
