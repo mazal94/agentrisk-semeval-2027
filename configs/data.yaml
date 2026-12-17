@@ -1,5 +1,5 @@
-# Pin the HF revision (commit hash) once verified; "main" until then.
+# Pinned HF dataset revision (verified 2026-12-13).
 hf_repo: AgentRisk/agentrisk-2027
-hf_revision: main
+hf_revision: 8aad17eb835bde22a8d093e0c8f12734d2f1881a
 n_folds: 5
 fold_seed: 13
