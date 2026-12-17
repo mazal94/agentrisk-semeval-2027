@@ -9,3 +9,4 @@ data/cache/
 *.zip
 !tests/fixtures/*.zip
 outputs/
+data/lora/

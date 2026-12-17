@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 hf = ["datasets>=2.19", "huggingface_hub>=0.23"]
 dev = ["pytest>=8", "ruff>=0.5"]
+lora = ["transformers>=4.44"]
 
 [project.scripts]
 agentrisk = "agentrisk.cli:app"
