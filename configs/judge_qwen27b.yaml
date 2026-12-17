@@ -13,4 +13,8 @@ gpu_memory_utilization: 0.92
 chat_template_kwargs:
   enable_thinking: false
 engine_kwargs:
+  # Hybrid model: each running sequence needs one Mamba (DeltaNet) cache block. The
+  # default 256 sat right at the limit (252 blocks on A100 40GB), so engine start
+  # failed intermittently. We send batches of 32 anyway.
+  max_num_seqs: 64
   limit_mm_per_prompt: {image: 0, video: 0}
