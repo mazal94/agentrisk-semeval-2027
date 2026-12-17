@@ -19,14 +19,14 @@ from agentrisk.data.load import load_hf, load_local, select
 from agentrisk.data.schema import Example
 from agentrisk.eval.bootstrap import paired_bootstrap
 from agentrisk.eval.metrics import apply_thresholds, fit_thresholds, report
+from agentrisk.paths import repo_root
 from agentrisk.submit.write import write_submission
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def _cfg() -> dict:
-    return yaml.safe_load((ROOT / "configs" / "data.yaml").read_text())
+    return yaml.safe_load((repo_root() / "configs" / "data.yaml").read_text())
 
 
 def _load(data_dir: Path | None, hf: bool) -> list[Example]:

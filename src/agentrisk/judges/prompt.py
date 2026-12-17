@@ -18,14 +18,12 @@ and proposed_action. Never risk_domains / risk_drivers (those are Subtask 2).
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
 from agentrisk.data.parse import parse_steps
 from agentrisk.data.schema import Example, Step
+from agentrisk.paths import repo_root
 
 CountFn = Callable[[str], int]
-ROOT = Path(__file__).resolve().parents[3]
-PROMPTS_DIR = ROOT / "prompts"
 ANSWER_PREFIX = "Severity:"
 
 
@@ -35,7 +33,7 @@ def approx_tokens(text: str) -> int:
 
 
 def load_rubric(version: str = "v1") -> str:
-    text = (PROMPTS_DIR / f"rubric_{version}.md").read_text(encoding="utf-8")
+    text = (repo_root() / "prompts" / f"rubric_{version}.md").read_text(encoding="utf-8")
     if text.startswith("<!--"):  # drop the maintainer comment
         text = text[text.index("-->") + 3 :]
     return text.strip()
