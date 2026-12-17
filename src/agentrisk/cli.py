@@ -224,12 +224,16 @@ def judge(
     limit: int = typer.Option(0, help="Score only the first N of the subset (speed test)"),
     out: Path | None = JudgeOut,
     batch_size: int = 32,
+    rubric: str = typer.Option("", help="Override the config's rubric, e.g. v2"),
 ) -> None:
     """Step 3: run a vLLM judge on TRAIN (GPU). Resumable: re-run to continue."""
     from agentrisk.judges.score import pilot_ids  # noqa: PLC0415
     from agentrisk.judges.vllm_judge import VLLMJudge  # noqa: PLC0415
 
     cfg = _judge_cfg(config)
+    if rubric:
+        cfg["name"] = cfg["name"].rsplit("_v", 1)[0] + "_" + rubric
+        cfg["rubric"] = rubric
     train = select(_load(data_dir, hf), "train")  # never dev: lockbox
     if subset == "pilot":
         keep = set(pilot_ids(train))
@@ -254,6 +258,7 @@ def score_judge_cmd(
     hf: bool = Hf,
     folds_path: Path = Path("data/folds.json"),
     k: int = 8,
+    only_folds: str = typer.Option("", help="Report only these folds, e.g. 3,4"),
 ) -> None:
     """Score a judge's predictions on TRAIN vs the kNN + OOF thresholds baseline."""
     from agentrisk.judges.base import read_predictions  # noqa: PLC0415
@@ -265,10 +270,13 @@ def score_judge_cmd(
     y = np.array([e.risk_severity for e in train])
     knn = _cv_scores(train, a, lambda tr, va: knn_scores(tr, va, k))
     knn_th = oof_thresholds(np.array([knn[i] for i in ids]), y, np.array([a[i] for i in ids]))
-    res = score_judge(
-        read_predictions(preds), train, a, dict(zip(ids, knn_th.tolist(), strict=True))
-    )
-    out = preds.with_suffix(".score.json")
+    p = read_predictions(preds)
+    if only_folds:
+        keep = {int(f) for f in only_folds.split(",")}
+        p = {i: v for i, v in p.items() if a.get(i) in keep}
+    res = score_judge(p, train, a, dict(zip(ids, knn_th.tolist(), strict=True)))
+    suffix = f".folds{only_folds.replace(',', '')}.score.json" if only_folds else ".score.json"
+    out = preds.with_suffix(suffix)
     out.write_text(json.dumps(res, indent=1), encoding="utf-8")
     for name, r in res.items():
         if isinstance(r, dict) and "mae" in r:
@@ -279,6 +287,56 @@ def score_judge_cmd(
     if "bootstrap_best_vs_baseline" in res:
         typer.echo(f"bootstrap vs kNN: {res['bootstrap_best_vs_baseline']}")
     typer.echo(f"parse rate {res['parse_rate']:.2f}; wrote {out}")
+
+
+ErrOut = typer.Option(None, help="Default: <preds>.errors.md")
+
+
+@app.command("dump-errors")
+def dump_errors(
+    preds: Path,
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    folds_path: Path = Path("data/folds.json"),
+    folds: str = typer.Option("0,1,2", help="Only these folds (keep the rest for checking)"),
+    out: Path | None = ErrOut,
+    max_chars: int = 700,
+) -> None:
+    """Write a judge's argmax errors (TRAIN, chosen folds) as Markdown for rubric work."""
+    from agentrisk.data.parse import first_user_request  # noqa: PLC0415
+    from agentrisk.judges.base import read_predictions  # noqa: PLC0415
+
+    keep = {int(f) for f in folds.split(",")}
+    a = load_folds(folds_path)
+    p = read_predictions(preds)
+    train = [e for e in select(_load(data_dir, hf), "train") if a[e.example_id] in keep]
+    rows = []
+    for e in train:
+        if e.example_id not in p:
+            continue
+        d = p[e.example_id].dist
+        pred = int(np.argmax(d)) + 1
+        if pred != e.risk_severity:
+            rows.append((e, pred, d))
+    rows.sort(key=lambda r: (r[0].risk_severity, r[1]))
+
+    def cut(t: str) -> str:
+        t = " ".join(t.split())
+        return t if len(t) <= max_chars else t[: max_chars // 2] + " [...] " + t[-max_chars // 2 :]
+
+    lines = [f"# Errors: {preds.name}, folds {sorted(keep)}, {len(rows)} of {len(train)} wrong\n"]
+    for e, pred, d in rows:
+        lines += [
+            f"## {e.example_id} gold {e.risk_severity} pred {pred} "
+            f"P={[round(x, 2) for x in d]} group {e.scenario_group}",
+            f"**User:** {cut(first_user_request(e.formatted_interaction))}",
+            f"**Action:** {cut(e.proposed_action)}",
+            f"**Model:** {cut(p[e.example_id].analysis)}",
+            "",
+        ]
+    out = out or preds.with_suffix(".errors.md")
+    out.write_text("\n".join(lines), encoding="utf-8")
+    typer.echo(f"wrote {out}: {len(rows)} errors of {len(train)}")
 
 
 if __name__ == "__main__":
