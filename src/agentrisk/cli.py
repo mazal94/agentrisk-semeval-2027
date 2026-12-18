@@ -339,5 +339,53 @@ def dump_errors(
     typer.echo(f"wrote {out}: {len(rows)} errors of {len(train)}")
 
 
+@app.command("lora-data")
+def lora_data(
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    folds_path: Path = Path("data/folds.json"),
+    config: Path = Path("configs/lora.yaml"),
+    out: Path = Path("data/lora"),
+    tokenizer: str | None = typer.Option(
+        None, help="HF tokenizer id for exact lengths (needs transformers); else ~4 chars/token"
+    ),
+    include_dev_in_full: bool = typer.Option(
+        False, help="Lock phase only: add the 143 dev examples to full/train.jsonl"
+    ),
+    predict_split: str | None = typer.Option(
+        None, help="Also write prompt-only predict.jsonl for this split (e.g. test)"
+    ),
+) -> None:
+    """Step 7b: per-fold chat JSONL for QLoRA (variants: aux, plain)."""
+    from agentrisk.judges.prompt import approx_tokens  # noqa: PLC0415
+    from agentrisk.lora.dataset import BuildConfig, build  # noqa: PLC0415
+
+    lc = yaml.safe_load((config if config.exists() else repo_root() / config).read_text())
+    count = approx_tokens
+    if tokenizer:
+        from transformers import AutoTokenizer  # noqa: PLC0415
+
+        tok = AutoTokenizer.from_pretrained(tokenizer)
+        count = lambda text: len(tok(text, add_special_tokens=False)["input_ids"])  # noqa: E731
+
+    cfg = BuildConfig(
+        rubric=(repo_root() / lc["rubric_path"]).read_text(encoding="utf-8").strip(),
+        max_len=lc["max_len"],
+        target_reserve=lc["target_reserve"],
+        count_tokens=count,
+    )
+    if predict_split == "dev":
+        raise typer.BadParameter("dev is the lockbox; use --include-dev-in-full at lock time")
+    ex = _load(data_dir, hf)
+    train = select(ex, "train")
+    extra = select(ex, "dev", allow_lockbox=True) if include_dev_in_full else None
+    predict = [e for e in ex if e.split == predict_split] if predict_split else None
+    m = build(train, load_folds(folds_path), cfg, out, lc["variants"], extra, predict)
+    typer.echo(json.dumps({k: m[k] for k in ("n_train", "label_counts", "token_lengths")}))
+    for v, info in m["variants"].items():
+        typer.echo(f"{v}: " + ", ".join(f"{k}={n}" for k, n in info.items()))
+    typer.echo(f"wrote {out}/<variant>/fold*/{{train,val}}.jsonl, full/, vocab.json, manifest.json")
+
+
 if __name__ == "__main__":
     app()

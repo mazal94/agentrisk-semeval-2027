@@ -58,6 +58,32 @@ submission path works end to end. Also run the official checker from the
 Starting Kit: `python third_party/starting_kit/evaluate.py <zip> --task 1`
 (download the kit from Codabench → Get Started → Files into `third_party/starting_kit/`).
 
+## Step 7b: LoRA training data
+
+```bash
+# in Colab (HF reachable); --tokenizer gives exact token lengths for the base model
+uv pip install -e ".[hf,lora]"
+agentrisk lora-data --hf --tokenizer Qwen/Qwen3-14B      # any HF tokenizer id of the base model
+```
+
+Writes (git-ignored) `data/lora/`:
+
+```
+<variant>/fold{0..4}/train.jsonl   train on folds != k  -> 5 models give OOF predictions
+<variant>/fold{0..4}/val.jsonl     fold k (with targets, for eval loss and OOF scoring)
+<variant>/full/train.jsonl         all 568 train (final model); --include-dev-in-full adds dev at lock time
+<variant>/predict.jsonl            prompt-only, with --predict-split test
+vocab.json, manifest.json          label vocab; rubric hash, label counts, token lengths
+```
+
+Variants: `aux` target is `{"risk_domains": [...], "risk_drivers": [...], "severity": N}`
+(gold Subtask-2 fields as auxiliary targets, never in the prompt); `plain` is
+`{"severity": N}`, the ablation. Each row has `messages` (system = short rubric,
+user = `judges.prompt.render_case`, the same input the judges see, assistant = target) for TRL `SFTTrainer`
+with assistant-only loss. At inference, prefill the target up to `"severity": `
+(`agentrisk.lora.dataset.severity_prefix`) and read the logits of tokens 1–5.
+Settings in `configs/lora.yaml`; short rubric in `prompts/lora_rubric_short.md`.
+
 ## Rules this code enforces
 
 - **dev is the lockbox.** `select(..., "dev")` raises unless `allow_lockbox=True`.
