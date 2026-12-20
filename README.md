@@ -52,6 +52,15 @@ The judge runs two greedy passes: a short structured analysis (stopped before
 `score-judge` reports argmax, distribution median, rounded EV and EV + OOF
 thresholds, with MAE on gold >= 2, against kNN + OOF thresholds (cluster bootstrap).
 
+## Judge v1 error analysis (CPU only)
+
+`notebooks/colab_judge_v1_error_analysis.ipynb` reads the saved judge v1 train
+predictions from Drive and the locked folds. It makes no LLM calls and uses train only.
+It reports: stacking of the judge distribution with gold and with judge-parsed
+risk_domains / risk_drivers (OOF, paired cluster bootstrap), quality of the parsed tags
+(Jaccard, F1), the confusion matrix and per-level metrics, the 3|4 boundary, level 2,
+macro-MAE and a label-shift simulation.
+
 Upload `outputs/median_dev.zip` to Codabench (competition 18508, *My Submissions*).
 The train median is 2, so the score will not equal the Majority baseline (1.294, which predicts 1). If Codabench accepts the file and shows a score, the
 submission path works end to end. Also run the official checker from the
