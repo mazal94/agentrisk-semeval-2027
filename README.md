@@ -52,6 +52,23 @@ The judge runs two greedy passes: a short structured analysis (stopped before
 `score-judge` reports argmax, distribution median, rounded EV and EV + OOF
 thresholds, with MAE on gold >= 2, against kNN + OOF thresholds (cluster bootstrap).
 
+## Step 5: few-shot judge with retrieved reference cases (GPU)
+
+Open `notebooks/colab_step5_fewshot.ipynb` in Colab (A100).
+
+```bash
+agentrisk embed --hf      # Qwen3-Embedding-0.6B, views full + focus, cached in results/embeddings
+agentrisk judge --hf --subset train --fewshot configs/fewshot/f1_knn.yaml
+agentrisk compare-judges results/judges/qwen38_27b_awq_v1_train.jsonl results/judges/<run>.jsonl --hf
+```
+
+For a target in fold k, the shots come only from the other folds: no shared scenario_group and
+no dev. Each shot shows its gold severity. With `show_tags: true` it also shows its gold
+domains and drivers. The case to assess never shows a label. Each run also writes
+`<run>.shots.json`, which records the shots each target saw. `compare-judges` reports:
+MAE and its change, per-level and macro MAE, the confusion matrix, P/R for levels 2 and 5,
+fixed and new errors, 3<->4 confusions, and a paired cluster bootstrap.
+
 ## Judge v1 error analysis (CPU only)
 
 `notebooks/colab_judge_v1_error_analysis.ipynb` reads the saved judge v1 train
