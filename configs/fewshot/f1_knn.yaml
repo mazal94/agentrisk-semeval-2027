@@ -1,0 +1,10 @@
+# Step 5 few-shot config. Pool = TRAIN examples of the other folds (CV) / all TRAIN (test).
+name: f1_knn
+strategy: knn            # knn | diverse | contrastive (src/agentrisk/retrieval/fewshot.py)
+k: 4                    # fixed a priori, not tuned
+show_tags: false           # also show the shots' gold risk_domains / risk_drivers
+shot_max_tokens: 700    # per reference case (trajectory clipped head + last steps)
+max_model_len: 12288    # 4 x ~750 shot tokens + target (max 4,050) + analysis
+embed_model: Qwen/Qwen3-Embedding-0.6B
+views: [full, focus]
+cache_dir: results/embeddings

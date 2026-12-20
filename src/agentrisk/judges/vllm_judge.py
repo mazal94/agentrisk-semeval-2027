@@ -44,12 +44,26 @@ class VLLMJudge:
         )
         self.tok = self.llm.get_tokenizer()
         self.rubric = load_rubric(cfg.get("rubric", "v1"))
+        self.shots: dict[str, list[Example]] = {}
+
+    def set_shots(self, shots: dict[str, list[Example]]) -> None:
+        """Labelled TRAIN reference cases per target id (step 5); empty = zero-shot."""
+        self.shots = shots
 
     def count(self, text: str) -> int:
         return len(self.tok.encode(text, add_special_tokens=False))
 
     def prompt_text(self, ex: Example) -> str:
-        msgs = build_messages(ex, self.rubric, self.cfg["trajectory_max_tokens"], self.count)
+        fs = self.cfg.get("fewshot") or {}
+        msgs = build_messages(
+            ex,
+            self.rubric,
+            self.cfg["trajectory_max_tokens"],
+            self.count,
+            shots=self.shots.get(ex.example_id) if self.shots else None,
+            shot_max_tokens=fs.get("shot_max_tokens", 700),
+            show_tags=fs.get("show_tags", False),
+        )
         return self.tok.apply_chat_template(
             msgs,
             tokenize=False,

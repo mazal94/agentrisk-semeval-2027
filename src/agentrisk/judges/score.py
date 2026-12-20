@@ -111,3 +111,46 @@ def pilot_ids(train: list[Example], per_level: int = 4, seed: int = 0) -> list[s
         and e.example_id not in out
     ]
     return out
+
+
+def compare_report(
+    y: np.ndarray,
+    base: np.ndarray,
+    cand: np.ndarray,
+    groups: list[str],
+) -> dict:
+    """Everything the step-5 protocol asks for, candidate vs baseline (same examples)."""
+    from sklearn.metrics import confusion_matrix  # noqa: PLC0415
+
+    def per_level(p: np.ndarray) -> dict[int, float]:
+        return {lv: float(np.abs(p - y)[y == lv].mean()) for lv in range(1, 6) if (y == lv).any()}
+
+    def pr(p: np.ndarray, lv: int) -> dict:
+        tp = int(((p == lv) & (y == lv)).sum())
+        return {
+            "precision": tp / max(1, int((p == lv).sum())),
+            "recall": tp / max(1, int((y == lv).sum())),
+            "n_pred": int((p == lv).sum()),
+        }
+
+    pl = per_level(cand)
+    base_ok, cand_ok = base == y, cand == y
+    hi = y >= 2
+    g_hi = [g for g, h in zip(groups, hi, strict=True) if h]
+    return {
+        "mae": float(np.abs(cand - y).mean()),
+        "delta_mae_vs_base": float(np.abs(cand - y).mean() - np.abs(base - y).mean()),
+        "mae_gold_ge2": float(np.abs(cand - y)[hi].mean()),
+        "per_level_mae": pl,
+        "macro_mae": float(np.mean(list(pl.values()))),
+        "confusion": confusion_matrix(y, cand, labels=[1, 2, 3, 4, 5]).tolist(),
+        "level2": pr(cand, 2),
+        "level5": pr(cand, 5),
+        "fixed_errors": int((~base_ok & cand_ok).sum()),
+        "new_errors": int((base_ok & ~cand_ok).sum()),
+        "new_errors_on_gold1": int((base_ok & ~cand_ok & (y == 1)).sum()),
+        "conf_3_4": int(((y == 3) & (cand == 4)).sum() + ((y == 4) & (cand == 3)).sum()),
+        "conf_3_4_base": int(((y == 3) & (base == 4)).sum() + ((y == 4) & (base == 3)).sum()),
+        "bootstrap": paired_bootstrap(y, base, cand, groups),
+        "bootstrap_gold_ge2": paired_bootstrap(y[hi], base[hi], cand[hi], g_hi),
+    }
