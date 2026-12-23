@@ -1,0 +1,15 @@
+# Gemma 4 31B with thinking in a pass 0 before the v1 analysis (step 6c, pre-registered
+# in Codex consultation 04). Everything else is identical to judge_gemma4_31b.yaml:
+# same rubric, prompt, analysis pass and "Severity:" logprob scoring. One run, greedy,
+# no budget or temperature sweep.
+name: gemma4_31b_qat_v1_think
+model: google/gemma-4-31B-it-qat-w4a16-ct
+rubric: v1
+max_model_len: 12288
+trajectory_max_tokens: 6000
+analysis: true
+analysis_max_tokens: 384
+gpu_memory_utilization: 0.92
+chat_template_kwargs: {enable_thinking: true}
+thinking: {max_tokens: 2048, open: "<|channel>thought\n", close: "<channel|>"}
+engine_kwargs: {max_num_seqs: 64, limit_mm_per_prompt: {image: 0}}
