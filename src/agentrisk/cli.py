@@ -15,7 +15,7 @@ import yaml
 
 from agentrisk.baselines.simple import knn_scores, median_baseline
 from agentrisk.data.folds import iter_folds, load_folds, make_folds, save_folds
-from agentrisk.data.load import load_hf, load_local, select
+from agentrisk.data.load import load_hf, load_local, select, strip_labels
 from agentrisk.data.schema import Example
 from agentrisk.eval.bootstrap import paired_bootstrap
 from agentrisk.eval.metrics import apply_thresholds, fit_thresholds, report
@@ -238,15 +238,24 @@ def judge(
     data_dir: Path | None = DataDir,
     hf: bool = Hf,
     config: Path = JudgeCfg,
-    subset: str = typer.Option("pilot", help="pilot (about 20, label-balanced) | train"),
+    subset: str = typer.Option(
+        "pilot", help="pilot (about 20, label-balanced) | train | dev (needs --allow-lockbox)"
+    ),
     limit: int = typer.Option(0, help="Score only the first N of the subset (speed test)"),
     out: Path | None = JudgeOut,
     batch_size: int = 32,
     rubric: str = typer.Option("", help="Override the config's rubric, e.g. v2"),
     fewshot: Path | None = FewshotCfg,
     folds_path: Path = Path("data/folds.json"),
+    allow_lockbox: bool = typer.Option(
+        False, help="Required for --subset dev: approved one-off lockbox runs only"
+    ),
 ) -> None:
-    """Step 3/5: run a vLLM judge on TRAIN (GPU). Resumable: re-run to continue."""
+    """Step 3/5: run a vLLM judge on TRAIN (GPU). Resumable: re-run to continue.
+
+    `--subset dev --allow-lockbox` scores dev with its labels stripped, for an
+    approved submission. Few-shot is refused on dev.
+    """
     from agentrisk.judges.score import pilot_ids  # noqa: PLC0415
     from agentrisk.judges.vllm_judge import VLLMJudge  # noqa: PLC0415
 
@@ -254,14 +263,21 @@ def judge(
     if rubric:
         cfg["name"] = cfg["name"].rsplit("_v", 1)[0] + "_" + rubric
         cfg["rubric"] = rubric
-    train = select(_load(data_dir, hf), "train")  # never dev: lockbox
-    if subset == "pilot":
+    allx = _load(data_dir, hf)
+    train = select(allx, "train")
+    if subset == "dev":
+        if not allow_lockbox:
+            raise typer.BadParameter("dev is the lockbox: pass --allow-lockbox")
+        if fewshot:
+            raise typer.BadParameter("few-shot on dev is not supported")
+        exs = strip_labels(select(allx, "dev", allow_lockbox=True))
+    elif subset == "pilot":
         keep = set(pilot_ids(train))
         exs = [e for e in train if e.example_id in keep]
     elif subset == "train":
         exs = train
     else:
-        raise typer.BadParameter("subset must be pilot or train")
+        raise typer.BadParameter("subset must be pilot, train or dev")
     if limit:
         exs = exs[:limit]
     shots = {}
