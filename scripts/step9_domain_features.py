@@ -16,7 +16,14 @@ MIN_POS positives in a training set are dropped there.
 Systems (frozen stacker: 4 L2 LRs, C=0.3, standardized, cumulative-min monotone):
 - S1     = stack(v1 + gemma)
 - S1d    = stack(v1 + gemma + P(domains))
-- ctrl   = stack(v1 + gemma + P(domains) with rows permuted)   (same width, no information)
+- S1e    = stack(v1 + gemma + P(Y>c), c=1..4, from the same embeddings)  (direct severity probe)
+- permutation control: domain TARGET vectors permuted across rows, nested features
+  regenerated, repeated --perms times; S1d must beat the 95th percentile of those gains.
+Decision rule (Codex 05, fixed before running), gain = MAE(S1) - MAE(S1d):
+  >=0.015 adopt if partition mean >=0.010 and >=24/30 partitions improve;
+  0.008-0.015 adopt if partition mean >=0.008, >=24/30 improve and gain survives
+  dropping the 3 most helpful groups; 0.003-0.008 exploratory only; <0.003 reject.
+  Also required for adoption: gain > permutation-control p95.
 Locked folds with paired cluster bootstrap, 30 random grouped partitions, group
 influence; plus OOF AUROC of each domain classifier as a sanity check.
 
@@ -60,11 +67,12 @@ def say(s: str = "") -> None:
 
 
 def fit_domains(E, T, tr, te):
-    """P(domain) for rows te from OvR LRs fit on rows tr; columns with too few positives -> 0."""
+    """P(target) for rows te from OvR LRs fit on rows tr; sparse targets -> training prevalence."""
     P = np.zeros((te.sum(), T.shape[1]))
     for j in range(T.shape[1]):
         yt = T[tr, j]
         if yt.sum() < MIN_POS or yt.sum() > len(yt) - MIN_POS:
+            P[:, j] = yt.mean()  # pre-specified constant fallback
             continue
         m = make_pipeline(StandardScaler(), LogisticRegression(C=C_DOM, max_iter=3000))
         m.fit(E[tr], yt)
@@ -100,22 +108,28 @@ def stack_fit_predict(Xtr, ytr, Xte):
     return 1 + (q > 0.5).sum(1)
 
 
-def run_cv(F, E, T, y, groups, folds, seed=0, collect=None):
-    """Returns predictions for S1, S1d and ctrl under one fold assignment."""
+def run_cv(F, E, T, Tsev, y, groups, folds, seed=0, collect=None, systems=("S1", "S1d", "S1e")):
+    """Predictions under one fold assignment. Nested aux features are regenerated per fold.
+
+    S1d adds P(domains); S1e adds four P(Y>c) from the same embeddings (direct severity
+    probe, Codex 05). T may be a row-permuted target matrix for the permutation control.
+    """
     rng = np.random.default_rng(seed)
-    out = {k: np.zeros(len(y), int) for k in ("S1", "S1d", "ctrl")}
+    out = {k: np.zeros(len(y), int) for k in systems}
     for k in np.unique(folds):
         te, tr = folds == k, folds != k
-        Ptr, Pte = domain_feats(E, T, groups, tr, te, rng)
-        if collect is not None:
-            collect[te] = Pte
-        Ltr, Lte = np.log(Ptr + 1e-4), np.log(Pte + 1e-4)
-        perm_tr, perm_te = rng.permutation(len(Ltr)), rng.permutation(len(Lte))
-        out["S1"][te] = stack_fit_predict(F[tr], y[tr], F[te])
-        out["S1d"][te] = stack_fit_predict(np.hstack([F[tr], Ltr]), y[tr], np.hstack([F[te], Lte]))
-        out["ctrl"][te] = stack_fit_predict(
-            np.hstack([F[tr], Ltr[perm_tr]]), y[tr], np.hstack([F[te], Lte[perm_te]])
-        )
+        if "S1" in out:
+            out["S1"][te] = stack_fit_predict(F[tr], y[tr], F[te])
+        for name, targets in (("S1d", T), ("S1e", Tsev)):
+            if name not in out:
+                continue
+            Ptr, Pte = domain_feats(E, targets, groups, tr, te, rng)
+            if collect is not None and name == "S1d":
+                collect[te] = Pte
+            Ltr, Lte = np.log(Ptr + 1e-4), np.log(Pte + 1e-4)
+            out[name][te] = stack_fit_predict(
+                np.hstack([F[tr], Ltr]), y[tr], np.hstack([F[te], Lte])
+            )
     return out
 
 
@@ -126,6 +140,7 @@ def main() -> None:
     ap.add_argument("--m2", required=True)
     ap.add_argument("--out", default="results/analysis/step9_domains.txt")
     ap.add_argument("--splits", type=int, default=30)
+    ap.add_argument("--perms", type=int, default=20)
     args = ap.parse_args()
 
     train = select(_load(None, args.hf), "train")
@@ -152,7 +167,9 @@ def main() -> None:
     D1 /= D1.sum(1, keepdims=True)
     D2 /= D2.sum(1, keepdims=True)
     F = feats(D1, D2)
-    E = np.hstack([np.array([vecs[v][i] for i in ids], float) for v in ("full", "focus")])
+    views = [np.array([vecs[v][i] for i in ids], float) for v in ("full", "focus")]
+    E = np.hstack([V / np.linalg.norm(V, axis=1, keepdims=True) for V in views])
+    Tsev = np.stack([(y > c).astype(int) for c in range(1, 5)], 1)
     labels = sorted({d for e in ex for d in e.risk_domains})
     T = np.array([[int(d in e.risk_domains) for d in labels] for e in ex])
     say(
@@ -162,15 +179,27 @@ def main() -> None:
 
     say("\n=== 1. locked folds (boundary errors 1|2 2|3 3|4 4|5) ===")
     Poof = np.zeros(T.shape)
-    pred = run_cv(F, E, T, y, g, f, collect=Poof)
+    pred = run_cv(F, E, T, Tsev, y, g, f, collect=Poof)
     for n, p in pred.items():
         d = ci(y, pred["S1"], p, list(g)) if n != "S1" else " " * 26
         say(
             f"{n:5s} MAE {mae(p, y):.3f} {d} macro {macro(p, y):.3f} boundary {boundary_errors(p, y)}"
         )
-    say(f"S1d vs ctrl: {ci(y, pred['ctrl'], pred['S1d'], list(g))}")
+    say(f"S1d vs S1e: {ci(y, pred['S1e'], pred['S1d'], list(g))}")
+    prng = np.random.default_rng(7)
+    perm_gain = []
+    for r in range(args.perms):
+        Tp = T[prng.permutation(len(T))]  # whole multilabel vectors move together
+        pp = run_cv(F, E, Tp, Tsev, y, g, f, seed=500 + r, systems=("S1d",))["S1d"]
+        perm_gain.append(mae(pred["S1"], y) - mae(pp, y))
+    pg = np.array(perm_gain)
+    gain = mae(pred["S1"], y) - mae(pred["S1d"], y)
+    say(
+        f"permutation control ({args.perms} target permutations): gain mean {pg.mean():+.3f} "
+        f"p95 {np.percentile(pg, 95):+.3f} | real S1d gain {gain:+.3f} | exceeds p95: {gain > np.percentile(pg, 95)}"
+    )
     m34 = np.isin(y, [3, 4])
-    for n in ("S1", "S1d"):
+    for n in ("S1", "S1d", "S1e"):
         say(f"{n} on gold 3|4 rows: MAE {mae(pred[n][m34], y[m34]):.3f} (n={m34.sum()})")
 
     say("\n=== 2. OOF AUROC of the domain classifiers (outer-fit probabilities) ===")
@@ -194,14 +223,14 @@ def main() -> None:
 
     say(f"\n=== 4. {args.splits} random grouped 5-fold partitions ===")
     rng = np.random.default_rng(1)
-    dd = {"S1d-S1": [], "ctrl-S1": [], "S1d-ctrl": []}
+    dd = {"S1d-S1": [], "S1e-S1": [], "S1d-S1e": []}
     for s in range(args.splits):
         fr = group_partition(g, rng)
-        p = run_cv(F, E, T, y, g, fr, seed=100 + s)
-        a, b, c = mae(p["S1"], y), mae(p["S1d"], y), mae(p["ctrl"], y)
+        p = run_cv(F, E, T, Tsev, y, g, fr, seed=100 + s)
+        a, b, c = mae(p["S1"], y), mae(p["S1d"], y), mae(p["S1e"], y)
         dd["S1d-S1"].append(b - a)
-        dd["ctrl-S1"].append(c - a)
-        dd["S1d-ctrl"].append(b - c)
+        dd["S1e-S1"].append(c - a)
+        dd["S1d-S1e"].append(b - c)
     for k, v in dd.items():
         v = np.array(v)
         say(
