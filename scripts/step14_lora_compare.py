@@ -12,7 +12,8 @@ GO to stage 2 only if BOTH hold: LoRA alone MAE <= 0.35, and the blend beats S1 
 (0.35 = clearly better than kNN 0.600; 0.005 = about 3 of 568 examples. This is a cheap
 screen, not evidence of a gain.)
 
-STAGE 2 (10 more runs = the "25 nested runs", since the {j,k} model serves both orders).
+STAGE 2 (10 more runs, 15 models in all: the {j,k} model serves both orders of the 25
+outer/inner combinations). The stage-1 rule is recomputed first and must still say GO.
 - Primary: stack(S1 features + LoRA block [log P(1..5) + EV]) with nested LoRA features.
 - Control: stack(S1 features + Gemma block duplicated).
 ADOPT only if ALL hold: gain over S1 >= 0.010; cluster-bootstrap P(better) >= 0.90; at least
@@ -45,13 +46,17 @@ from step5d_decoder_audit import boundary_errors  # noqa: E402
 from step6_model2_compare import feats  # noqa: E402
 
 from agentrisk.cli import _load, select  # noqa: E402
-from agentrisk.data.folds import load_folds  # noqa: E402
+from agentrisk.data.folds import check_folds, load_folds  # noqa: E402
 from agentrisk.eval.bootstrap import paired_bootstrap  # noqa: E402
-from agentrisk.finetune.plan import (  # noqa: E402
-    nested_matrix,
-    oof_matrix,
-    run_name,
-    stage_holdouts,
+from agentrisk.finetune.plan import nested_matrix, oof_matrix, stage_holdouts  # noqa: E402
+from agentrisk.finetune.runs import (  # noqa: E402
+    RunError,
+    experiment_id,
+    fingerprint,
+    read_run,
+    resolve_experiment,
+    runs_digest,
+    write_atomic,
 )
 from agentrisk.judges.base import read_predictions  # noqa: E402
 
@@ -133,19 +138,6 @@ def line(name, p, y, base, g):
     )
 
 
-def load_runs(out: Path, name: str, holdouts) -> dict:
-    dists, metas = {}, []
-    for h in holdouts:
-        stem = out / run_name(name, h)
-        if not Path(f"{stem}.jsonl").exists():
-            raise SystemExit(f"missing run {stem}.jsonl")
-        dists[h] = {i: p.dist for i, p in read_predictions(Path(f"{stem}.jsonl")).items()}
-        metas.append(json.loads(Path(f"{stem}.meta.json").read_text()))
-    if len({(m["config_sha"], m["model_commit"]) for m in metas}) != 1:
-        raise SystemExit("runs were made with different configs or model revisions")
-    return dists
-
-
 def main() -> None:
     warnings.filterwarnings("ignore")
     ap = argparse.ArgumentParser()
@@ -158,13 +150,16 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("results/analysis"))
     args = ap.parse_args()
 
-    name = yaml.safe_load(args.config.read_text())["name"]
+    raw = args.config.read_bytes()
+    cfg = yaml.safe_load(raw)
+    name = cfg["name"]
     A = load_folds(args.folds)
     train = select(_load(args.data_dir, args.hf), "train")
     P1, P2 = read_predictions(Path(RUNS["v1"])), read_predictions(Path(G))
     ids = [e.example_id for e in train]
     if not (set(ids) == set(A) and set(ids) <= set(P1) and set(ids) <= set(P2)):
         raise SystemExit("train, folds and judge predictions do not cover the same examples")
+    check_folds(train, A)
     y = np.array([e.risk_severity for e in train])
     f = np.array([A[i] for i in ids])
     g = np.array([e.scenario_group or e.example_id for e in train])
@@ -175,7 +170,13 @@ def main() -> None:
 
     D1, D2 = dist(P1), dist(P2)
     holdouts = [h for s in range(1, args.stage + 1) for h in stage_holdouts(s, f)]
-    runs = load_runs(args.runs, name, holdouts)
+    if not (args.runs / f"{name}_experiment.json").exists():
+        raise SystemExit(f"no {name} runs in {args.runs}")
+    try:
+        exp = resolve_experiment(args.runs, name, fingerprint(raw, cfg["rubric"], A, train), None)
+        runs = {h: read_run(args.runs, name, h, A, experiment_id(exp)) for h in holdouts}
+    except (RunError, FileNotFoundError) as e:
+        raise SystemExit(f"cannot use the runs: {e}") from e
     L = oof_matrix(runs, ids, f)
 
     say(f"=== step 14, stage {args.stage}: {name}, n={len(y)} ===")
@@ -185,8 +186,10 @@ def main() -> None:
     line("LoRA alone (median)", lora, y, s1, g)
 
     args.out.mkdir(parents=True, exist_ok=True)
+    blend = label((1 - W) * q1 + W * tail(L))
+    alone, gain = mae(lora, y), mae(s1, y) - mae(blend, y)
+    go = stage1_decision(alone, gain)
     if args.stage == 1:
-        blend = label((1 - W) * q1 + W * tail(L))
         line(f"fixed blend W={W}", blend, y, s1, g)
         m34 = np.isin(y, (3, 4))
         say(
@@ -196,14 +199,14 @@ def main() -> None:
         say(
             f"errors: S1 {e1.sum()}, LoRA {el.sum()}, both {(e1 & el).sum()} | LoRA is right on {(e1 & ~el).sum()} of S1's errors"
         )
-        alone, gain = mae(lora, y), mae(s1, y) - mae(blend, y)
-        go = stage1_decision(alone, gain)
         say(
             f"\nPRE-REGISTERED DECISION: {'GO -> stage 2' if go else 'STOP -> S1 stays'} (alone {alone:.3f}, needs <= {GO_ALONE}; blend gain {gain:+.4f}, needs >= {GO_BLEND})"
         )
-        (args.runs / f"{name}_stage1.json").write_text(
-            json.dumps({"go": bool(go), "lora_mae": alone, "blend_gain": gain}) + "\n"
-        )
+        gate = {"go": bool(go), "lora_mae": alone, "blend_gain": gain}
+        gate |= {"experiment": experiment_id(exp), "runs": runs_digest(runs)}
+        write_atomic(args.runs / f"{name}_stage1.json", json.dumps(gate, indent=1) + "\n")
+    elif not go:
+        raise SystemExit("stage 1 says STOP for these runs, so stage 2 has no decision")
     else:
         nested = {k: feats(D1, D2, nested_matrix(runs, ids, f, k)) for k in np.unique(f)}
         cand = label(cv_q(nested.__getitem__, y, f))

@@ -90,9 +90,8 @@ def load_model(cfg: dict, tokenizer, device: str):
     if tokenizer.pad_token_id is None:
         raise ValueError("the tokenizer needs a pad token")
     base = AutoModelForSequenceClassification.from_pretrained(
-        cfg["model"], num_labels=N_LEVELS, dtype=torch.bfloat16
+        cfg["model"], revision=cfg.get("revision"), num_labels=N_LEVELS, dtype=torch.bfloat16
     )
-    commit = getattr(base.config, "_commit_hash", None)
     base.config.pad_token_id = tokenizer.pad_token_id  # used to find the last real token
     base.config.use_cache = False
     lo = cfg["lora"]
@@ -113,7 +112,31 @@ def load_model(cfg: dict, tokenizer, device: str):
         if p.requires_grad:
             p.data = p.data.float()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    return model.to(device), commit
+    return model.to(device)
+
+
+def check_gradients(model) -> None:
+    """After the first backward pass: do the adapters and the head really learn?
+
+    lora_B and the head must receive non-zero gradients. lora_A is legitimately zero at
+    the first step (B starts at zero). Nothing else may be trainable.
+    """
+    lora_b = score = 0.0
+    for n, p in model.named_parameters():
+        if not p.requires_grad:
+            if p.grad is not None:
+                raise RuntimeError(f"frozen parameter {n} received a gradient")
+            continue
+        if "lora_" not in n and "score" not in n:
+            raise RuntimeError(f"unexpected trainable parameter {n}")
+        if p.grad is None or not p.grad.isfinite().all():
+            raise RuntimeError(f"missing or non-finite gradient in {n}")
+        if "lora_B" in n:
+            lora_b += float(p.grad.abs().sum())
+        elif "score" in n:
+            score += float(p.grad.abs().sum())
+    if lora_b == 0 or score == 0:
+        raise RuntimeError(f"no gradient signal: lora_B {lora_b}, score {score}")
 
 
 def fit(model, rows: list[list[int]], levels: Sequence[int], cfg: dict, pad_id: int, device: str):
@@ -143,6 +166,8 @@ def fit(model, rows: list[list[int]], levels: Sequence[int], cfg: dict, pad_id: 
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss in epoch {epoch}")
             loss.backward()
+            if epoch == 0 and start == 0:
+                check_gradients(model)
             torch.nn.utils.clip_grad_norm_(params, tc["max_grad_norm"])
             opt.step()
             sched.step()
@@ -172,24 +197,44 @@ def predict(model, rows: list[list[int]], cfg: dict, pad_id: int, device: str) -
 
 
 def train_and_predict(
-    train: Sequence[Example], val: Sequence[Example], cfg: dict, tokenizer, device: str
+    train_rows: list[list[int]],
+    levels: Sequence[int],
+    val_rows: list[list[int]],
+    cfg: dict,
+    tokenizer,
+    device: str,
 ) -> tuple[np.ndarray, dict]:
-    """One run: fine-tune on `train`, return P(1..5) for `val` and run metadata."""
-    from agentrisk.data.load import strip_labels  # noqa: PLC0415
+    """One run on encoded prompts: fine-tune, then P(1..5) for `val_rows`.
 
+    Held-out labels are not an argument, so they cannot reach training or inference.
+    """
     t0 = time.time()
     _seed_everything(cfg["seed"])
-    model, commit = load_model(cfg, tokenizer, device)
-    tr_rows = encode(train, cfg, tokenizer)
-    history = fit(
-        model, tr_rows, [e.risk_severity for e in train], cfg, tokenizer.pad_token_id, device
-    )
-    va_rows = encode(strip_labels(list(val)), cfg, tokenizer)  # labels never reach inference
-    dist = predict(model, va_rows, cfg, tokenizer.pad_token_id, device)
-    meta = {
-        "model_commit": commit,
-        "train_loss": history,
-        "max_tokens": max(len(r) for r in tr_rows + va_rows),
-        "minutes": round((time.time() - t0) / 60, 1),
+    model = load_model(cfg, tokenizer, device)
+    history = fit(model, train_rows, levels, cfg, tokenizer.pad_token_id, device)
+    dist = predict(model, val_rows, cfg, tokenizer.pad_token_id, device)
+    return dist, {"train_loss": history, "minutes": round((time.time() - t0) / 60, 1)}
+
+
+def preflight(rows: list[list[int]], cfg: dict, tokenizer, device: str) -> dict:
+    """Worst case for memory: one training batch and one eval batch of the longest prompts."""
+    import torch  # noqa: PLC0415
+
+    longest = sorted(rows, key=len, reverse=True)
+    bs = cfg["train"]["batch_size"]
+    one_step = cfg | {"train": cfg["train"] | {"epochs": 1}}
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    model = load_model(cfg, tokenizer, device)
+    t0 = time.time()
+    fit(model, longest[:bs], [1] * bs, one_step, tokenizer.pad_token_id, device)
+    seconds = time.time() - t0
+    predict(model, longest[: cfg["eval_batch_size"]], cfg, tokenizer.pad_token_id, device)
+    gib = torch.cuda.max_memory_reserved() / 2**30 if device == "cuda" else None
+    return {
+        "max_tokens": len(longest[0]),
+        "median_tokens": int(np.median([len(r) for r in rows])),
+        "attention": model.config._attn_implementation,
+        "peak_gib": gib,
+        "worst_step_seconds": round(seconds, 1),
     }
-    return dist, meta

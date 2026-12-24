@@ -1,30 +1,61 @@
 """Step 14: train the LoRA severity classifier on the locked folds. GPU, TRAIN only.
 
+    python scripts/step14_lora_train.py --hf --preflight          # memory and gradient check
     python scripts/step14_lora_train.py --hf --stage 1            # 5 runs, one per fold
     python scripts/step14_lora_train.py --hf --stage 1 --only 0   # just fold 0
     python scripts/step14_lora_train.py --hf --stage 2            # 10 nested runs, only after GO
 
 Each run writes <out>/<name>_holdout<folds>.jsonl (Prediction records) and .meta.json.
-Finished runs are skipped, so the command can be repeated after a disconnect. Stage 2
-refuses to start unless step14_lora_compare.py --stage 1 recorded a GO.
+Finished runs are skipped and unreadable ones are set aside and trained again, so the
+command can be repeated after a disconnect. Stage 2 refuses to start unless
+step14_lora_compare.py --stage 1 recorded a GO for exactly these stage-1 runs.
 """
 
 from __future__ import annotations
 
 import argparse
 import gc
-import hashlib
 import json
+from importlib.metadata import version
 from pathlib import Path
 
 import yaml
 
 from agentrisk.cli import _load
 from agentrisk.data.folds import check_folds, load_folds
-from agentrisk.data.load import select
+from agentrisk.data.load import select, strip_labels
 from agentrisk.finetune.plan import run_name, split_ids, stage_holdouts
-from agentrisk.judges.base import Prediction, read_predictions
+from agentrisk.finetune.runs import (
+    RunError,
+    experiment_id,
+    fingerprint,
+    quarantine,
+    read_run,
+    resolve_experiment,
+    runs_digest,
+    write_run,
+)
 from agentrisk.paths import repo_root
+
+
+def model_revision(model: str) -> str:
+    if Path(model).is_dir():
+        return "local"
+    from huggingface_hub import HfApi  # noqa: PLC0415
+
+    return HfApi().model_info(model).sha
+
+
+def require_go(out: Path, name: str, folds: list[int], assignment: dict, exp_id: str) -> None:
+    gate_path = out / f"{name}_stage1.json"
+    if not gate_path.exists():
+        raise SystemExit(f"stage 2 needs a stage-1 GO in {gate_path}")
+    gate = json.loads(gate_path.read_text())
+    runs = {h: read_run(out, name, h, assignment, exp_id) for h in stage_holdouts(1, folds)}
+    if gate.get("experiment") != exp_id or gate.get("runs") != runs_digest(runs):
+        raise SystemExit("the recorded stage-1 decision belongs to other runs; repeat the compare")
+    if gate.get("go") is not True:
+        raise SystemExit("stage 1 said STOP")
 
 
 def main() -> None:
@@ -33,61 +64,82 @@ def main() -> None:
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--config", type=Path, default=repo_root() / "configs/lora_qwen3_8b_cls.yaml")
     ap.add_argument("--folds", type=Path, default=repo_root() / "data/folds.json")
-    ap.add_argument("--stage", type=int, choices=(1, 2), required=True)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--stage", type=int, choices=(1, 2))
+    mode.add_argument("--preflight", action="store_true")
     ap.add_argument("--only", help="held-out folds of a single run, e.g. 0 or 0-3")
     ap.add_argument("--out", type=Path, default=Path("results/lora"))
     ap.add_argument("--device", default="cuda")
     args = ap.parse_args()
 
     raw = args.config.read_bytes()
-    cfg, sha = yaml.safe_load(raw), hashlib.sha256(raw).hexdigest()[:16]
-    if args.stage == 2:
-        gate = args.out / f"{cfg['name']}_stage1.json"
-        if not gate.exists() or not json.loads(gate.read_text())["go"]:
-            raise SystemExit(f"stage 2 needs a stage-1 GO in {gate}")
-
+    cfg = yaml.safe_load(raw)
+    name = cfg["name"]
     assignment = load_folds(args.folds)
-    by_id = {e.example_id: e for e in select(_load(args.data_dir, args.hf), "train")}
-    if set(by_id) != set(assignment):
-        raise SystemExit("the train examples do not match data/folds.json")
-    check_folds(list(by_id.values()), assignment)
+    train = select(_load(args.data_dir, args.hf), "train")
+    level = {e.example_id: e.risk_severity for e in train}
+    if set(level) != set(assignment):
+        raise SystemExit("the train examples do not match the folds file")
+    check_folds(train, assignment)
+    exp = resolve_experiment(
+        args.out,
+        name,
+        fingerprint(raw, cfg["rubric"], assignment, train),
+        lambda: model_revision(cfg["model"]),
+    )
+    exp_id = experiment_id(exp)
+    if exp["model_revision"] != "local":
+        cfg["revision"] = exp["model_revision"]
 
-    todo = stage_holdouts(args.stage, list(assignment.values()))
-    if args.only:
-        one = tuple(sorted(int(k) for k in args.only.split("-")))
-        if one not in todo:
-            raise SystemExit(f"--only {args.only} is not a stage-{args.stage} run")
-        todo = [one]
+    todo = []
+    if args.stage:
+        folds = list(assignment.values())
+        if args.stage == 2:
+            require_go(args.out, name, folds, assignment, exp_id)
+        todo = stage_holdouts(args.stage, folds)
+        if args.only:
+            one = tuple(sorted(int(k) for k in args.only.split("-")))
+            if one not in todo:
+                raise SystemExit(f"--only {args.only} is not a stage-{args.stage} run")
+            todo = [one]
 
     import torch
     from transformers import AutoTokenizer
 
-    from agentrisk.finetune.train import train_and_predict
+    from agentrisk.finetune.train import encode, preflight, train_and_predict
 
-    tokenizer = AutoTokenizer.from_pretrained(cfg["model"])
-    args.out.mkdir(parents=True, exist_ok=True)
+    tokenizer = AutoTokenizer.from_pretrained(cfg["model"], revision=cfg.get("revision"))
+    # Every prompt is built and length-checked before any training, from unlabelled rows.
+    rows = dict(zip(level, encode(strip_labels(train), cfg, tokenizer), strict=True))
+    if args.preflight:
+        print(json.dumps(preflight(list(rows.values()), cfg, tokenizer, args.device)))
+        return
+
+    versions = {p: version(p) for p in ("torch", "transformers", "peft")}
     for holdout in todo:
-        name = run_name(cfg["name"], holdout)
-        path, meta_path = args.out / f"{name}.jsonl", args.out / f"{name}.meta.json"
-        tr_ids, va_ids = split_ids(assignment, holdout)
-        if path.exists() and meta_path.exists():
-            if json.loads(meta_path.read_text())["config_sha"] != sha:
-                raise SystemExit(f"{path} was made with a different config")
-            if set(read_predictions(path)) == set(va_ids):
-                print(f"{name}: done, skipping", flush=True)
-                continue
-        print(f"{name}: train {len(tr_ids)}, predict {len(va_ids)}", flush=True)
+        run = run_name(name, holdout)
+        try:
+            read_run(args.out, name, holdout, assignment, exp_id)
+            print(f"{run}: done, skipping", flush=True)
+            continue
+        except FileNotFoundError:
+            pass
+        except RunError as e:
+            print(f"{e}; set aside, training again", flush=True)
+            quarantine(args.out, name, holdout)
+        tr, va = split_ids(assignment, holdout)
+        print(f"{run}: train {len(tr)}, predict {len(va)}", flush=True)
         dist, meta = train_and_predict(
-            [by_id[i] for i in tr_ids], [by_id[i] for i in va_ids], cfg, tokenizer, args.device
+            [rows[i] for i in tr],
+            [level[i] for i in tr],
+            [rows[i] for i in va],
+            cfg,
+            tokenizer,
+            args.device,
         )
-        lines = [
-            Prediction(example_id=i, dist=list(map(float, d)), judge=name).model_dump_json()
-            for i, d in zip(va_ids, dist, strict=True)
-        ]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        meta |= {"holdout": list(holdout), "config_sha": sha, "n_train": len(tr_ids)}
-        meta_path.write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
-        print(f"{name}: wrote {path} ({meta['minutes']} min)", flush=True)
+        meta |= {"experiment": exp_id, "n_train": len(tr), "versions": versions}
+        write_run(args.out, name, holdout, va, dist, meta)
+        print(f"{run}: finished in {meta['minutes']} min", flush=True)
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

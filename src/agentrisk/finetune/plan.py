@@ -21,7 +21,7 @@ Holdout = tuple[int, ...]
 
 
 def stage_holdouts(stage: int, folds: Sequence[int]) -> list[Holdout]:
-    fs = sorted(set(folds))
+    fs = sorted({int(k) for k in folds})  # plain ints: holdouts are written to JSON
     if stage not in (1, 2):
         raise ValueError(f"unknown stage {stage}")
     return list(combinations(fs, stage))
