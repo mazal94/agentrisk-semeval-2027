@@ -239,7 +239,7 @@ def judge(
     hf: bool = Hf,
     config: Path = JudgeCfg,
     subset: str = typer.Option(
-        "pilot", help="pilot (about 20, label-balanced) | train | dev (needs --allow-lockbox)"
+        "pilot", help="pilot | train | dev (needs --allow-lockbox) | test (labels stripped)"
     ),
     limit: int = typer.Option(0, help="Score only the first N of the subset (speed test)"),
     out: Path | None = JudgeOut,
@@ -271,13 +271,19 @@ def judge(
         if fewshot:
             raise typer.BadParameter("few-shot on dev is not supported")
         exs = strip_labels(select(allx, "dev", allow_lockbox=True))
+    elif subset == "test":
+        if fewshot:
+            raise typer.BadParameter("few-shot on test is not supported")
+        exs = strip_labels(select(allx, "test"))
+        if not exs:
+            raise typer.BadParameter("no test examples in the pinned HF revision")
     elif subset == "pilot":
         keep = set(pilot_ids(train))
         exs = [e for e in train if e.example_id in keep]
     elif subset == "train":
         exs = train
     else:
-        raise typer.BadParameter("subset must be pilot, train or dev")
+        raise typer.BadParameter("subset must be pilot, train, dev or test")
     if limit:
         exs = exs[:limit]
     shots = {}
