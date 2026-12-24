@@ -1,0 +1,17 @@
+# Step 13 (model 3, Codex 08): GLM-4.7-Flash (Z.ai, 30B-A3B MoE), BF16 (~60GB) on A100 80GB.
+# Third model family (not Qwen, not Gemma). Same rubric v1 and the same two passes as
+# judge v1 (analysis, then logprobs at "Severity:"), greedy, thinking off.
+# Technical fallback (decided BEFORE any MAE is seen): if the pilot fails to load, leaks
+# thinking into the analysis, or parses < 95% of severities, use judge_mistral_small32.yaml.
+name: glm47_flash_v1
+model: zai-org/GLM-4.7-Flash
+rubric: v1
+max_model_len: 8192
+trajectory_max_tokens: 6000
+analysis: true
+analysis_max_tokens: 384
+gpu_memory_utilization: 0.92
+chat_template_kwargs:
+  enable_thinking: false
+engine_kwargs:
+  max_num_seqs: 64
