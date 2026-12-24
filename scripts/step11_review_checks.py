@@ -245,7 +245,7 @@ def contributions(Xtr, ytr, Xte, cols):
     return out
 
 
-def run_cv_repaired(F, E, T, Tsev, y, groups, folds, seed=0):
+def run_cv_repaired(F, E, T, Tsev, y, groups, folds, seed=0, systems=("S1dr", "S1er")):
     """step9.run_cv with the post-hoc keep rule; same rng order (S1d then S1e)."""
     rng = np.random.default_rng(seed)
     out = {k: np.zeros(len(y), int) for k in ("S1", "S1dr", "S1er")}
@@ -254,6 +254,8 @@ def run_cv_repaired(F, E, T, Tsev, y, groups, folds, seed=0):
         te, tr = folds == k, folds != k
         out["S1"][te] = stack_fit_predict(F[tr], y[tr], F[te])
         for name, targets in (("S1dr", T), ("S1er", Tsev)):
+            if name not in systems:
+                continue
             Ptr, Pte, info = domain_feats_logged(E, targets, groups, tr, te, rng)
             keep = info["keep"]
             kept[name].append(int(keep.sum()))
@@ -264,7 +266,7 @@ def run_cv_repaired(F, E, T, Tsev, y, groups, folds, seed=0):
     return out, kept
 
 
-def part_ef(F, E, T, Tsev, labels, y, g, f, splits) -> None:
+def part_ef(F, E, T, Tsev, labels, y, g, f, splits, systems=("S1dr", "S1er")) -> None:
     say("\n=== E. experiment C replay: where the extra errors come from ===")
     ref = run_cv(F, E, T, Tsev, y, g, f)
     rng = np.random.default_rng(0)
@@ -308,14 +310,15 @@ def part_ef(F, E, T, Tsev, labels, y, g, f, splits) -> None:
             f"{n}: MAE {mae(rp[n], y):.3f} vs S1 {mae(rp['S1'], y):.3f} {ci(y, rp['S1'], rp[n], list(g))} | kept columns per fold {kept[n]}"
         )
     prng = np.random.default_rng(1)
-    gains = {"S1dr": [], "S1er": []}
+    gains = {n: [] for n in systems}
     for s in range(splits):
         fr = group_partition(g, prng)
-        p, _ = run_cv_repaired(F, E, T, Tsev, y, g, fr, seed=100 + s)
+        p, _ = run_cv_repaired(F, E, T, Tsev, y, g, fr, seed=100 + s, systems=systems)
         for n in gains:
             gains[n].append(mae(p["S1"], y) - mae(p[n], y))
         say(
-            f"  partition {s + 1}/{splits}: gain S1dr {gains['S1dr'][-1]:+.3f} S1er {gains['S1er'][-1]:+.3f}"
+            f"  partition {s + 1}/{splits}: "
+            + " ".join(f"gain {n} {v[-1]:+.3f}" for n, v in gains.items())
         )
     for n, v in gains.items():
         v = np.array(v)
@@ -334,6 +337,7 @@ def main() -> None:
     ap.add_argument("--hf", action="store_true")
     ap.add_argument("--splits", type=int, default=30)
     ap.add_argument("--skip", default="", help="comma list of parts to skip, e.g. C,F")
+    ap.add_argument("--systems", default="S1dr,S1er", help="repaired systems for the 30 partitions")
     ap.add_argument("--out", default="results/analysis/step11_review_checks.txt")
     args = ap.parse_args()
     skip = set(args.skip.upper().split(",")) - {""}
@@ -387,7 +391,7 @@ def main() -> None:
         Tsev = np.stack([(y > c).astype(int) for c in range(1, 5)], 1)
         labels = sorted({d for e in ex for d in e.risk_domains})
         T = np.array([[int(d in e.risk_domains) for d in labels] for e in ex])
-        part_ef(F, E, T, Tsev, labels, y, g, f, args.splits)
+        part_ef(F, E, T, Tsev, labels, y, g, f, args.splits, tuple(args.systems.split(",")))
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
