@@ -106,7 +106,7 @@ def main() -> None:
     say(
         f"boundary errors per partition (1|2 2|3 3|4 4|5): small {np.round(bnd_small / len(v), 1)} big {np.round(bnd_big / len(v), 1)}"
     )
-    ok = v.mean() >= 0 and (v >= -0.002).sum() >= 25
+    ok = len(ex) == len(train) and args.splits == 30 and v.mean() >= 0 and (v >= -0.002).sum() >= 25
     say(
         f"PRE-REGISTERED: refit on train+dev {'RECOMMENDED (if rules allow)' if ok else 'NOT RECOMMENDED'}"
     )

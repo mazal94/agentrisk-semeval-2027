@@ -89,6 +89,11 @@ def main() -> None:
     }
     ex = [e for e in train if all(e.example_id in p for p in P.values())]
     say(f"rows with all three judges: {len(ex)} of {len(train)}")
+    registered = len(ex) == len(train) == 568 and args.splits == 30
+    if not registered:
+        say(
+            "NOTE: incomplete coverage or --splits != 30 -> diagnostic run, no pre-registered decision"
+        )
     ids = [e.example_id for e in ex]
     y = np.array([e.risk_severity for e in ex])
     f = np.array([A[i] for i in ids])
@@ -162,7 +167,8 @@ def main() -> None:
         )
     v = np.array(gains["primary S1+m3 full"])
     adopt = (
-        locked >= 0.008
+        registered
+        and locked >= 0.008
         and v.mean() >= 0.005
         and (v > 0).sum() >= 24
         and gain_wo > 0
@@ -170,7 +176,7 @@ def main() -> None:
         and beats_ctrl
     )
     say(
-        f"\nPRE-REGISTERED DECISION (primary): {'ADOPT -> S2 = S1 + model 3' if adopt else 'REJECT -> S1 stays'}"
+        f"\nPRE-REGISTERED DECISION (primary): {'ADOPT -> S2 = S1 + model 3' if adopt else ('REJECT -> S1 stays' if registered else 'NONE (diagnostic run)')}"
     )
 
     out = Path(args.out)

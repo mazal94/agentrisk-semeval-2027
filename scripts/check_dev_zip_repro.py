@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Label-free consistency check of the two dev submissions (no dev labels are read).
+"""Label-free consistency check of the two dev submissions (dev labels are stripped and never used).
 
 Rebuilds S0 (Qwen only) and S1 (Qwen + Gemma) dev predictions with BOTH code paths -
 step 7's make_stack and final_submit's feats + fit_predict - and compares them with the
@@ -25,7 +25,7 @@ from step10_c2_compare import fit_predict  # noqa: E402
 from agentrisk.cli import _load, select  # noqa: E402
 from agentrisk.data.load import strip_labels  # noqa: E402
 from agentrisk.judges.base import read_predictions  # noqa: E402
-from agentrisk.submit.write import read_submission  # noqa: E402
+from agentrisk.submit.write import read_submission, validate_predictions  # noqa: E402
 
 J = "results/judges/"
 NAMES = ["qwen38_27b_awq_v1", "gemma4_31b_qat_v1"]
@@ -52,11 +52,18 @@ def main() -> None:
         Ds.append(D / D.sum(1, keepdims=True))
     tr = np.r_[np.ones(len(tr_ids), bool), np.zeros(len(dv_ids), bool)]
     yy = np.r_[y, np.zeros(len(dv_ids), int)]
+    bad = 0
     for name, k, zp in (("S0", 1, args.s0), ("S1", 2, args.s1)):
         a = make_stack(Ds[:k])(None, yy, tr, ~tr)
         b = fit_predict(feats(*Ds[:k]), None, yy, tr, ~tr)
-        z = read_submission(Path(zp)) if Path(zp).exists() else {}
-        zz = np.array([z.get(i, -1) for i in dv_ids])
+        if not Path(zp).exists():
+            print(f"{name}: ZIP {zp} MISSING")
+            bad += 1
+            continue
+        z = read_submission(Path(zp))
+        validate_predictions(z, dv_ids)  # raises on missing/extra ids or non-int labels
+        zz = np.array([z[i] for i in dv_ids], dtype=int)
+        bad += (not np.array_equal(a, b)) + (not np.array_equal(a, zz))
         print(
             f"{name}: make_stack vs fit_predict identical {int((a == b).sum())}/{len(a)} | vs submitted ZIP {zp}: {int((a == zz).sum())}/{len(a)} identical"
         )
@@ -72,6 +79,9 @@ def main() -> None:
             if u != v and ((s0 == u) & (s1 == v)).any()
         )
     )
+    if bad:
+        raise SystemExit(f"FAILED: {bad} mismatch(es)")
+    print("OK: both ZIPs reproduced exactly by both code paths")
 
 
 if __name__ == "__main__":
