@@ -69,6 +69,27 @@ domains and drivers. The case to assess never shows a label. Each run also write
 MAE and its change, per-level and macro MAE, the confusion matrix, P/R for levels 2 and 5,
 fixed and new errors, 3<->4 confusions, and a paired cluster bootstrap.
 
+## Step 14: LoRA severity classifier (GPU)
+
+Qwen3-8B with a 5-class head, one fixed configuration (`configs/lora_qwen3_8b_cls.yaml`), TRAIN
+only. The gates are written in `scripts/step14_lora_compare.py` and were fixed before training.
+Needs `pip install -e ".[hf,lora]"`.
+
+```bash
+python scripts/step14_lora_train.py --hf --preflight   # longest prompts: memory and gradient check
+python scripts/step14_lora_train.py --hf --stage 1     # 5 runs, one per locked fold; resumable
+python scripts/step14_lora_compare.py --hf --stage 1   # LoRA alone and a fixed blend vs S1 -> GO/STOP
+python scripts/step14_lora_train.py --hf --stage 2     # only after GO: 10 nested runs
+python scripts/step14_lora_compare.py --hf --stage 2   # S1 + LoRA in the stacker -> ADOPT/REJECT
+```
+
+Runs are written to `results/lora`, so on Colab `results` must be the symlink to Drive, with
+both judge files in `results/judges`. The first run pins the model revision and a fingerprint of
+the config, rubric, folds, data and training code; later runs and the comparison refuse a mismatch.
+
+Stage 2 needs 10 extra runs, not 20: the model that holds out folds {j, k} serves both
+(outer j, inner k) and (outer k, inner j).
+
 ## Judge v1 error analysis (CPU only)
 
 `notebooks/colab_judge_v1_error_analysis.ipynb` reads the saved judge v1 train
