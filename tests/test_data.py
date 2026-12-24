@@ -61,3 +61,33 @@ def test_load_local_with_manifest(examples, tmp_path):
     (tmp_path / "split_manifest.jsonl").write_text("\n".join(json.dumps(m) for m in man))
     loaded = load_local([tmp_path / "all.jsonl"], tmp_path / "split_manifest.jsonl")
     assert loaded == examples
+
+
+def test_load_local_meta_fields_in_row_and_default_split(tmp_path):
+    import json
+
+    from agentrisk.data.load import load_local
+
+    rows = [
+        {"example_id": "a", "formatted_interaction": "x", "proposed_action": "y", "split": "test"},
+        {"example_id": "b", "formatted_interaction": "x", "proposed_action": "y"},
+    ]
+    f = tmp_path / "test.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    ex = load_local([f], None, default_split="test")
+    assert [e.split for e in ex] == ["test", "test"]
+    assert all(e.risk_severity is None for e in ex)
+
+
+def test_read_predictions_rejects_duplicate_ids(tmp_path):
+    import json
+
+    import pytest
+
+    from agentrisk.judges.base import read_predictions
+
+    row = {"example_id": "a", "judge": "j", "dist": [0.2] * 5, "parsed_severity": 1}
+    p = tmp_path / "p.jsonl"
+    p.write_text(json.dumps(row) + "\n" + json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        read_predictions(p)

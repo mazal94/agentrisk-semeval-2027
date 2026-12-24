@@ -1,0 +1,9 @@
+# Step 10 (C2): fact extraction with Gemma 4 31B, thinking off (Codex 06). No rubric,
+# no severity: three fixed ordinal questions (src/agentrisk/judges/extract.py).
+name: gemma4_31b_facts_v1
+model: google/gemma-4-31B-it-qat-w4a16-ct
+max_model_len: 8192
+trajectory_max_tokens: 6000
+gpu_memory_utilization: 0.92
+chat_template_kwargs: {enable_thinking: false}
+engine_kwargs: {max_num_seqs: 64, limit_mm_per_prompt: {image: 0}}

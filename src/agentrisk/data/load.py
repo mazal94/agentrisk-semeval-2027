@@ -35,19 +35,26 @@ def read_manifest(path: Path) -> dict[str, dict]:
     return {r["example_id"]: r for r in rows}
 
 
-def load_local(data_files: list[Path], manifest_path: Path | None) -> list[Example]:
+_META = ("split", "scenario_group")
+
+
+def _example(r: dict, split: str | None, group: str | None) -> Example:
+    fields = {k: r.get(k) for k in Example.model_fields if k in r and k not in _META}
+    return Example(**fields, split=split, scenario_group=group)
+
+
+def load_local(
+    data_files: list[Path], manifest_path: Path | None, default_split: str | None = None
+) -> list[Example]:
+    """Local files. Split comes from the row, then the manifest, then `default_split`
+    (e.g. "test" for an unlabeled three-column file with no manifest)."""
     manifest = read_manifest(manifest_path) if manifest_path else {}
     out: list[Example] = []
     for f in data_files:
         for r in _read_records(f):
             m = manifest.get(r["example_id"], {})
-            out.append(
-                Example(
-                    **{k: r.get(k) for k in Example.model_fields if k in r},
-                    split=r.get("split") or m.get("split"),
-                    scenario_group=r.get("scenario_group") or m.get("scenario_group"),
-                )
-            )
+            split = r.get("split") or m.get("split") or default_split
+            out.append(_example(r, split, r.get("scenario_group") or m.get("scenario_group")))
     return out
 
 
@@ -69,13 +76,7 @@ def load_hf(repo: str, revision: str, cache_dir: str | None = None) -> list[Exam
     for split_name, split in ds.items():
         for r in split:
             m = manifest.get(r["example_id"], {})
-            out.append(
-                Example(
-                    **{k: r.get(k) for k in Example.model_fields if k in r},
-                    split=m.get("split", split_name),
-                    scenario_group=m.get("scenario_group"),
-                )
-            )
+            out.append(_example(r, m.get("split", split_name), m.get("scenario_group")))
     return out
 
 

@@ -1,0 +1,17 @@
+# Step 6 (model 2): Gemma 4 31B-it, Google's official QAT w4a16 checkpoint, vLLM.
+# Different lineage from Qwen. Same rubric v1 and the same two passes as judge v1
+# (analysis, then logprobs at "Severity:"), greedy, thinking off, so the only change
+# vs v1 is the model. Weights ~20GB -> Colab A100 40GB.
+name: gemma4_31b_qat_v1
+model: google/gemma-4-31B-it-qat-w4a16-ct
+rubric: v1
+max_model_len: 8192            # longest v1 prompt was 4,050 Qwen tokens; check the smoke run
+trajectory_max_tokens: 6000
+analysis: true
+analysis_max_tokens: 384
+gpu_memory_utilization: 0.92
+chat_template_kwargs:
+  enable_thinking: false
+engine_kwargs:
+  max_num_seqs: 64
+  limit_mm_per_prompt: {image: 0}
