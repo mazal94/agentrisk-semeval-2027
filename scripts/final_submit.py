@@ -13,6 +13,8 @@ read: the target split is loaded with labels stripped and no metric is computed.
     agentrisk judge --hf --config configs/judge_qwen27b.yaml --subset test
     agentrisk judge --hf --config configs/judge_gemma4_31b.yaml --subset test
     python scripts/final_submit.py --hf --target test --out results/submissions/s1_test.zip
+    # test released as a local file (no split column, no manifest):
+    python scripts/final_submit.py --hf --test-dir data/test --target test --out ...
 """
 
 from __future__ import annotations
@@ -50,7 +52,8 @@ def dists(preds: dict, ids: list[str], name: str, split: str) -> np.ndarray:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--hf", action="store_true")
+    ap.add_argument("--hf", action="store_true", help="train (and dev) from the pinned HF revision")
+    ap.add_argument("--test-dir", type=Path, help="local folder with the unlabeled test file(s)")
     ap.add_argument("--target", choices=["dev", "test"], required=True)
     ap.add_argument(
         "--fit-dev", action="store_true", help="also fit the stacker on dev (labels used)"
@@ -60,23 +63,42 @@ def main() -> None:
     if args.fit_dev and args.target == "dev":
         raise SystemExit("--fit-dev with --target dev would score dev in-sample")
 
-    allx = _load(None, args.hf)
-    fit = select(allx, "train")
-    if args.fit_dev:
-        fit = fit + select(allx, "dev", allow_lockbox=True)
+    allx = _load(None, True) if args.hf else []
+    if args.test_dir is not None:
+        if args.target != "test":
+            raise SystemExit("--test-dir only makes sense with --target test")
+        allx = [e for e in allx if e.split != "test"] + _load(args.test_dir, False, "test")
+    fit_splits = ["train", "dev"] if args.fit_dev else ["train"]
+    by_split = {sp: select(allx, sp, allow_lockbox=sp == "dev") for sp in fit_splits}
     target = strip_labels(select(allx, args.target, allow_lockbox=args.target == "dev"))
+    if not by_split["train"]:
+        raise SystemExit("no train examples: pass --hf")
     if not target:
         raise SystemExit(f"no {args.target} examples in the loaded data")
+    id_sets = {sp: {e.example_id for e in xs} for sp, xs in by_split.items()}
+    id_sets[args.target] = {e.example_id for e in target}
+    names = list(id_sets)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if n := len(id_sets[a] & id_sets[b]):
+                # safe: predictions are read per split below, never merged by id
+                print(f"WARNING: {n} example_ids shared by {a} and {b}; kept apart per split")
 
-    blocks_fit, blocks_tgt = [], []
+    fit = [e for sp in fit_splits for e in by_split[sp]]
     fit_ids = [e.example_id for e in fit]
     tgt_ids = [e.example_id for e in target]
-    for _key, name in JUDGES.items():
-        P = {}
-        for split in {e.split for e in fit} | {args.target}:
-            P.update(read_predictions(Path(f"{J}{name}_{split}.jsonl")))
-        blocks_fit.append(dists(P, fit_ids, name, "fit"))
-        blocks_tgt.append(dists(P, tgt_ids, name, args.target))
+    blocks_fit, blocks_tgt = [], []
+    for name in JUDGES.values():
+        # one dict per split, so equal ids in different splits can never overwrite
+        P = {
+            sp: read_predictions(Path(f"{J}{name}_{sp}.jsonl")) for sp in [*fit_splits, args.target]
+        }
+        blocks_fit.append(
+            np.vstack(
+                [dists(P[sp], [e.example_id for e in by_split[sp]], name, sp) for sp in fit_splits]
+            )
+        )
+        blocks_tgt.append(dists(P[args.target], tgt_ids, name, args.target))
     F = np.vstack([feats(*blocks_fit), feats(*blocks_tgt)])
     y = np.r_[np.array([e.risk_severity for e in fit]), np.zeros(len(tgt_ids), int)]
     tr = np.r_[np.ones(len(fit_ids), bool), np.zeros(len(tgt_ids), bool)]

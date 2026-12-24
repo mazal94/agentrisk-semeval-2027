@@ -74,6 +74,8 @@ def read_predictions(path: Path) -> dict[str, Prediction]:
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             p = Prediction.model_validate_json(line)
+            if p.example_id in out:
+                raise ValueError(f"{path}: duplicate example_id {p.example_id}")
             out[p.example_id] = p
     return out
 

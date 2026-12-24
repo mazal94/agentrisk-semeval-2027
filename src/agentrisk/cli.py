@@ -29,7 +29,7 @@ def _cfg() -> dict:
     return yaml.safe_load((repo_root() / "configs" / "data.yaml").read_text())
 
 
-def _load(data_dir: Path | None, hf: bool) -> list[Example]:
+def _load(data_dir: Path | None, hf: bool, default_split: str | None = None) -> list[Example]:
     if hf:
         c = _cfg()
         return load_hf(c["hf_repo"], c["hf_revision"])
@@ -41,7 +41,7 @@ def _load(data_dir: Path | None, hf: bool) -> list[Example]:
         if p.suffix in {".json", ".jsonl"} and "manifest" not in p.name
     )
     manifest = next((p for p in data_dir.iterdir() if "manifest" in p.name), None)
-    return load_local(files, manifest)
+    return load_local(files, manifest, default_split)
 
 
 DataDir = typer.Option(None, help="Folder with exported data files")
@@ -260,10 +260,14 @@ def judge(
     from agentrisk.judges.vllm_judge import VLLMJudge  # noqa: PLC0415
 
     cfg = _judge_cfg(config)
-    if rubric:
-        cfg["name"] = cfg["name"].rsplit("_v", 1)[0] + "_" + rubric
+    if rubric and rubric != cfg.get("rubric", "v1"):
+        # swap only the rubric tag, keep other suffixes (e.g. "_think") so caches never collide
+        old = cfg.get("rubric", "v1")
+        if f"_{old}" not in cfg["name"]:
+            raise typer.BadParameter(f"config name {cfg['name']} has no _{old} tag to replace")
+        cfg["name"] = cfg["name"].replace(f"_{old}", f"_{rubric}", 1)
         cfg["rubric"] = rubric
-    allx = _load(data_dir, hf)
+    allx = _load(data_dir, hf, default_split="test" if subset == "test" else None)
     train = select(allx, "train")
     if subset == "dev":
         if not allow_lockbox:
