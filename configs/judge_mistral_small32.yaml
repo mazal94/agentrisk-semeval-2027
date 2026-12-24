@@ -1,0 +1,16 @@
+# Step 13 technical fallback for model 3 (only if GLM-4.7-Flash fails the pilot gate):
+# Mistral Small 3.2 24B Instruct 2506, BF16 (~48GB), no thinking mode.
+name: mistral_small32_v1
+model: mistralai/Mistral-Small-3.2-24B-Instruct-2506
+rubric: v1
+max_model_len: 8192
+trajectory_max_tokens: 6000
+analysis: true
+analysis_max_tokens: 384
+gpu_memory_utilization: 0.92
+engine_kwargs:
+  max_num_seqs: 64
+  tokenizer_mode: mistral
+  config_format: mistral
+  load_format: mistral
+  limit_mm_per_prompt: {image: 0}
