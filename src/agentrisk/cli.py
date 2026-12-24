@@ -310,6 +310,40 @@ def judge(
     typer.echo(json.dumps(stats, indent=1))
 
 
+ExtractCfg = typer.Option(Path("configs/extract_gemma4_31b.yaml"), help="Extractor config")
+ExtractOut = typer.Option(None, help="Default: results/facts/<name>_<subset>.jsonl")
+
+
+@app.command()
+def extract(
+    data_dir: Path | None = DataDir,
+    hf: bool = Hf,
+    config: Path = ExtractCfg,
+    subset: str = typer.Option("pilot", help="pilot | train"),
+    limit: int = typer.Option(0, help="Only the first N of the subset"),
+    out: Path | None = ExtractOut,
+    batch_size: int = 32,
+) -> None:
+    """Step 10 (C2): extract 3 fixed ordinal facts per TRAIN example (GPU, no severity asked)."""
+    from agentrisk.judges.extract import FactExtractor  # noqa: PLC0415
+    from agentrisk.judges.score import pilot_ids  # noqa: PLC0415
+
+    cfg = _judge_cfg(config)
+    train = select(_load(data_dir, hf), "train")  # never dev
+    if subset == "pilot":
+        keep = set(pilot_ids(train))
+        exs = [e for e in train if e.example_id in keep]
+    elif subset == "train":
+        exs = train
+    else:
+        raise typer.BadParameter("subset must be pilot or train")
+    if limit:
+        exs = exs[:limit]
+    out = out or Path(f"results/facts/{cfg['name']}_{subset}.jsonl")
+    stats = FactExtractor(cfg).run(exs, out, batch_size)
+    typer.echo(json.dumps(stats, indent=1))
+
+
 def _load_vecs(fs: dict, examples: list[Example]) -> dict:
     from agentrisk.retrieval.embed import cache_path  # noqa: PLC0415
 
