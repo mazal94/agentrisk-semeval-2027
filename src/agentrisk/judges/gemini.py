@@ -1,4 +1,4 @@
-"""Gemini judge through the Batch API: requests, parsing and cost. No labels are used.
+"""Gemini judge (Batch API, or free through google.colab.ai). No labels are used.
 
 The SDK is only needed by scripts/step15_gemini_judge.py; everything here is plain
 data in, plain data out, so it is tested without a network or a key.
@@ -9,10 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from agentrisk.data.schema import Example
-from agentrisk.judges.base import Prediction
+from agentrisk.judges.base import Prediction, append_predictions, read_predictions
 from agentrisk.judges.prompt import approx_tokens, build_messages, load_rubric
 
 ANSWER_HEADING = "## Answer format"
@@ -108,3 +112,71 @@ def choose_level(run_pilot: Callable[[str], tuple[float, int]], n_train: int, cf
         if n and fits_budget(cost, n, n_train, cfg)[0]:
             return level
     raise RuntimeError("no thinking level fits the approved budget")
+
+
+def text_prompt(example: Example, cfg: dict) -> str:
+    """The same rubric and case as one plain text prompt (google.colab.ai has no roles)."""
+    system, user = build_messages(
+        example, json_rubric(cfg["rubric"]), cfg["trajectory_max_tokens"], approx_tokens
+    )
+    return f"{system['content']}\n\n{user['content']}\n\nReturn only the JSON object."
+
+
+def strip_fence(text: str) -> str:
+    """Keep the outermost {...} of an answer that may be wrapped in a code fence."""
+    a, b = text.find("{"), text.rfind("}")
+    return text[a : b + 1] if 0 <= a < b else text
+
+
+def collect(
+    examples: list[Example],
+    cfg: dict,
+    generate: Callable[[str], str],
+    out: Path,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Judge the examples that `out` lacks, saving each answer at once (so it resumes).
+
+    `generate` is prompt -> text. An example is retried on errors and on malformed answers.
+    Five examples in a row lost to API errors look like a used-up quota: stop, keep the rest.
+    """
+    have = read_predictions(out)
+    todo = [e for e in examples if e.example_id not in have]
+    lock, stop = threading.Lock(), threading.Event()
+    stats = {"ok": 0, "malformed": [], "errors": [], "stopped": False}
+    streak = 0
+
+    def one(e: Example) -> None:
+        nonlocal streak
+        why = "malformed"
+        for i in range(cfg["attempts"]):
+            if stop.is_set():
+                return
+            try:
+                p = parse_answer(
+                    e.example_id, strip_fence(generate(text_prompt(e, cfg))), cfg["name"]
+                )
+            except Exception as err:  # noqa: BLE001  (any API error: wait, then retry)
+                why = f"{type(err).__name__}: {str(err)[:150]}"
+                sleep(5 * 3**i)
+                continue
+            why = "malformed"
+            if p is not None:
+                with lock:
+                    append_predictions(out, [p])
+                    stats["ok"] += 1
+                    streak = 0
+                return
+        with lock:
+            if why == "malformed":
+                stats["malformed"].append(e.example_id)
+                return
+            stats["errors"].append((e.example_id, why))
+            streak += 1
+            if streak >= 5:
+                stop.set()
+
+    with ThreadPoolExecutor(cfg["workers"]) as pool:
+        list(pool.map(one, todo))
+    stats["stopped"] = stop.is_set()
+    return stats

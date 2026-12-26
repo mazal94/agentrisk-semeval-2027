@@ -12,6 +12,7 @@ from agentrisk.judges.base import read_predictions
 from agentrisk.judges.gemini import (
     build_request,
     choose_level,
+    collect,
     json_rubric,
     parse_answer,
     pilot_sample,
@@ -158,3 +159,28 @@ def test_decision_needs_every_condition(monkeypatch):
     }.items():
         assert not c.decide(**(good | {k: v})), k
     assert not c.decide(**(good | {"part": [0.02] * 29 + [-0.03]}))
+
+
+def test_collect_resumes_retries_and_stops_on_quota(tmp_path, examples):
+    cfg = yaml.safe_load((ROOT / "configs/judge_gemini38_flash_colab.yaml").read_text())
+    cfg["workers"] = 1
+    out, calls = tmp_path / "p.jsonl", []
+
+    def flaky(prompt):
+        calls.append(prompt)
+        if len(calls) == 1:
+            raise RuntimeError("503")
+        return "oops" if len(calls) == 2 else f"```json\n{_answer()}\n```"
+
+    s = collect(examples[:3], cfg, flaky, out, sleep=lambda _: None)
+    assert s["ok"] == 3 and len(calls) == 5 and not s["stopped"]
+    assert collect(examples[:3], cfg, flaky, out, sleep=lambda _: None)["ok"] == 0
+
+    def quota(prompt):
+        calls.append(prompt)
+        raise RuntimeError("429")
+
+    calls.clear()
+    s = collect(examples[:20], cfg, quota, out, sleep=lambda _: None)
+    assert s["stopped"] and len(s["errors"]) == 5 and len(calls) == 15
+    assert len(read_predictions(out)) == 3

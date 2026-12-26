@@ -1,7 +1,9 @@
 # ruff: noqa: E501
-"""Step 15: does Gemini 4 Hydrogen add to S1? CPU, TRAIN only, one pre-registered run.
+"""Step 15: does Gemini add to S1? CPU, TRAIN only, ONE pre-registered run for ONE model.
 
-Fixed 2026-12-26 (Codex 10 and 11), before any Gemini prediction exists.
+Fixed 2026-12-26 (Codex 10 and 11), before any Gemini prediction exists. The model is
+either Gemini 3.8 Flash (free in Colab) or Gemini 4 Hydrogen (paid), chosen by the team
+on cost before any result, never by comparing the two here.
 - Primary:   S1 + Gemini boundary-specific: classifier k also gets P_gemini(Y>k)
 - Control:   S1 + Gemma's own P(Y>k) in the same place (same form, no new information)
 - Reported only, cannot be adopted: S1 + full Gemini block; Gemini alone (stacked, and raw)
@@ -11,7 +13,7 @@ ADOPT only if ALL hold: locked-fold gain >= 0.012; mean gain over 30 partitions 
 Rows without a usable Gemini answer (at most 5, else no decision) keep S1's label and are
 left out of the primary's fitting rows; the same rule would apply on test.
 
-    python scripts/step15_gemini_compare.py --hf
+    python scripts/step15_gemini_compare.py --hf --m3 results/judges/<name>_train.jsonl
 """
 
 from __future__ import annotations
@@ -37,7 +39,6 @@ from agentrisk.data.folds import load_folds  # noqa: E402
 from agentrisk.judges.base import read_predictions  # noqa: E402
 
 G = "results/judges/gemma4_31b_qat_v1_train.jsonl"
-H = "results/judges/gemini4_hydrogen_v1_train.jsonl"
 MAX_MISSING = 5
 OUT: list[str] = []
 
@@ -97,7 +98,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--hf", action="store_true")
     ap.add_argument("--data-dir", type=Path)
-    ap.add_argument("--m3", default=H)
+    ap.add_argument("--m3", required=True)
     ap.add_argument("--splits", type=int, default=30)
     ap.add_argument("--out", type=Path, default=Path("results/analysis/step15_gemini.txt"))
     args = ap.parse_args()
@@ -120,6 +121,7 @@ def main() -> None:
 
     D1, D2, D3 = dist(P1), dist(P2), dist(P3)
     registered = len(ids) == 568 and (~ok).sum() <= MAX_MISSING and args.splits == 30
+    say(f"m3 = {args.m3}")
     say(f"rows {len(ids)}, without a Gemini answer {(~ok).sum()}")
     if not registered:
         say("NOTE: coverage or --splits differ from the protocol -> diagnostic run, no decision")
