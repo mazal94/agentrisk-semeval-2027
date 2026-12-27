@@ -1,5 +1,12 @@
 # ruff: noqa: E501
-"""Final submission: frozen S1 = stacker(Qwen v1 + Gemma 4 31B), for dev or test.
+"""Final submission, for dev or test. Frozen systems:
+
+    S2 (default) = stacker(Qwen v1 + Gemma 4 31B + Gemini 3.8 Flash)
+    S1 (fallback) = stacker(Qwen v1 + Gemma 4 31B)
+
+An S2 run writes the S1 ZIP first, next to it (<out>_s1_fallback.zip). If Gemini is not
+complete for every example, S2 is refused and S1 is submitted as a whole: the systems are
+never mixed row by row.
 
 The stacker (4 L2 LRs, C=0.3, standardized, on log P(1..5) + EV per judge; monotone
 via cumulative min; label = 1 + #(q > 0.5)) is fit on TRAIN, or on TRAIN + DEV with
@@ -12,7 +19,8 @@ read: the target split is loaded with labels stripped and no metric is computed.
     # judges first (GPU), e.g. for test:
     agentrisk judge --hf --config configs/judge_qwen27b.yaml --subset test
     agentrisk judge --hf --config configs/judge_gemma4_31b.yaml --subset test
-    python scripts/final_submit.py --hf --target test --out results/submissions/s1_test.zip
+    # then Gemini, in the notebook kernel: %run scripts/gemini_collect.py --hf --subset test
+    python scripts/final_submit.py --hf --target test --out results/submissions/s2_test.zip
     # test released as a local file (no split column, no manifest):
     python scripts/final_submit.py --hf --test-dir data/test --target test --out ...
 """
@@ -37,7 +45,12 @@ from agentrisk.judges.base import read_predictions  # noqa: E402
 from agentrisk.submit.write import read_submission, write_submission  # noqa: E402
 
 J = "results/judges/"
-JUDGES = {"qwen": "qwen38_27b_awq_v1", "gemma": "gemma4_31b_qat_v1"}
+JUDGES = {
+    "qwen": "qwen38_27b_awq_v1",
+    "gemma": "gemma4_31b_qat_v1",
+    "gemini": "gemini38_flash_colab_v1",
+}
+SYSTEMS = {"s1": ["qwen", "gemma"], "s2": ["qwen", "gemma", "gemini"]}
 
 
 def dists(preds: dict, ids: list[str], name: str, split: str) -> np.ndarray:
@@ -58,6 +71,7 @@ def main() -> None:
     ap.add_argument(
         "--fit-dev", action="store_true", help="also fit the stacker on dev (labels used)"
     )
+    ap.add_argument("--system", choices=list(SYSTEMS), default="s2")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     if args.fit_dev and args.target == "dev":
@@ -87,40 +101,50 @@ def main() -> None:
     fit = [e for sp in fit_splits for e in by_split[sp]]
     fit_ids = [e.example_id for e in fit]
     tgt_ids = [e.example_id for e in target]
-    blocks_fit, blocks_tgt = [], []
-    for name in JUDGES.values():
-        # one dict per split, so equal ids in different splits can never overwrite
-        P = {
-            sp: read_predictions(Path(f"{J}{name}_{sp}.jsonl")) for sp in [*fit_splits, args.target]
-        }
-        blocks_fit.append(
-            np.vstack(
-                [dists(P[sp], [e.example_id for e in by_split[sp]], name, sp) for sp in fit_splits]
-            )
-        )
-        blocks_tgt.append(dists(P[args.target], tgt_ids, name, args.target))
-    F = np.vstack([feats(*blocks_fit), feats(*blocks_tgt)])
     y = np.r_[np.array([e.risk_severity for e in fit]), np.zeros(len(tgt_ids), int)]
     tr = np.r_[np.ones(len(fit_ids), bool), np.zeros(len(tgt_ids), bool)]
-    pred = fit_predict(F, None, y, tr, ~tr)
+
+    def block(name: str) -> np.ndarray:
+        # one dict per split, so equal ids in different splits can never overwrite
+        parts = [(sp, [e.example_id for e in by_split[sp]]) for sp in fit_splits]
+        parts.append((args.target, tgt_ids))
+        return np.vstack(
+            [dists(read_predictions(Path(f"{J}{name}_{sp}.jsonl")), i, name, sp) for sp, i in parts]
+        )
+
+    def build(system: str, out: Path) -> np.ndarray:
+        F = feats(*[block(JUDGES[j]) for j in SYSTEMS[system]])
+        pred = fit_predict(F, None, y, tr, ~tr)
+        write_submission(dict(zip(tgt_ids, pred.tolist(), strict=True)), tgt_ids, out)
+        back = read_submission(out)
+        assert len(back) == len(tgt_ids) and set(back.values()) <= {1, 2, 3, 4, 5}
+        side = {
+            "system": f"{system.upper()} stack({' + '.join(JUDGES[j] for j in SYSTEMS[system])})",
+            "fit_rows": len(fit_ids),
+            "fit_dev": args.fit_dev,
+            "target": args.target,
+            "n_target": len(tgt_ids),
+            "pred_counts": {
+                int(k): int(v) for k, v in zip(*np.unique(pred, return_counts=True), strict=True)
+            },
+            "zip": str(out),
+        }
+        out.with_suffix(".json").write_text(json.dumps(side, indent=1), encoding="utf-8")
+        print(json.dumps(side, indent=1))
+        return pred
 
     out = Path(args.out)
-    write_submission(dict(zip(tgt_ids, pred.tolist(), strict=True)), tgt_ids, out)
-    back = read_submission(out)
-    assert len(back) == len(tgt_ids) and set(back.values()) <= {1, 2, 3, 4, 5}
-    side = {
-        "system": "S1 stack(qwen v1 + gemma4 31b off)",
-        "fit_rows": len(fit_ids),
-        "fit_dev": args.fit_dev,
-        "target": args.target,
-        "n_target": len(tgt_ids),
-        "pred_counts": {
-            int(k): int(v) for k, v in zip(*np.unique(pred, return_counts=True), strict=True)
-        },
-        "zip": str(out),
-    }
-    out.with_suffix(".json").write_text(json.dumps(side, indent=1), encoding="utf-8")
-    print(json.dumps(side, indent=1))
+    if args.system == "s1":
+        build("s1", out)
+        return
+    fallback = out.with_name(f"{out.stem}_s1_fallback.zip")
+    out.unlink(missing_ok=True)  # a stale S2 ZIP must not survive a refused run
+    s1 = build("s1", fallback)
+    try:
+        s2 = build("s2", out)
+    except SystemExit as err:
+        raise SystemExit(f"S2 NOT built: {err}. Finish Gemini, or submit {fallback}") from err
+    print(f"S2 changes {int((s1 != s2).sum())} of {len(tgt_ids)} labels vs S1")
 
 
 if __name__ == "__main__":

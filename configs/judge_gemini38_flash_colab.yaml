@@ -1,0 +1,10 @@
+# Step 15, free variant: Gemini 3.8 Flash through google.colab.ai (included in Colab Pro).
+# Same prompt, JSON answer, features and adoption rule as judge_gemini4_hydrogen.yaml.
+# That library takes one text prompt only: no system role, schema, thinking level or usage.
+name: gemini38_flash_colab_v1
+model: google/gemini-3.8-flash
+rubric: v1
+trajectory_max_tokens: 6000
+pilot_n: 25
+workers: 4
+attempts: 3

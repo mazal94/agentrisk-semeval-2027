@@ -12,3 +12,11 @@ jobs:
       - run: uv venv && uv pip install -e ".[dev]"
       - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
       - run: .venv/bin/pytest -q
+  lora:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv && uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: uv pip install -e ".[dev,lora]"
+      - run: AGENTRISK_REQUIRE_LORA=1 .venv/bin/pytest -q tests/test_finetune.py

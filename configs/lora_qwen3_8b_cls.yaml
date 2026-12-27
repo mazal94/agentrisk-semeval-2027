@@ -1,0 +1,22 @@
+# Step 14 (pre-registered 2026-12-24, before any training): LoRA severity classifier.
+# One configuration, no tuning. Do not edit after the first run; the config hash is
+# stored with every prediction file and step14_lora_compare.py refuses mixed hashes.
+name: lora_qwen3_8b_cls_v1
+model: Qwen/Qwen3-8B
+rubric: v1                    # system prompt = rubric v1 without its answer-format section
+trajectory_max_tokens: 6000   # same case rendering budget as the judges (no truncation on train)
+max_length: 8192              # hard stop: a longer prompt raises instead of being cut
+seed: 13
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+train:
+  epochs: 4                   # the last epoch is used; no early stopping, no best checkpoint
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.1           # then linear decay to 0
+  max_grad_norm: 1.0
+eval_batch_size: 16

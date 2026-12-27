@@ -1,0 +1,19 @@
+# Step 15: Gemini 4 Hydrogen as a third judge, through the Gemini Batch API (paid tier).
+# Approved 2026-12-26: one experiment on TRAIN, $5-9 in total. No dev, no tuning.
+# Same rubric v1; only the answer format changes (JSON with probabilities, because the
+# API gives no token logprobs). The model ignores temperature, so runs are not exactly
+# repeatable.
+name: gemini4_hydrogen_v1
+model: gemini-4-hydrogen
+rubric: v1
+trajectory_max_tokens: 6000     # same budget as the Gemma judge
+max_output_tokens: 65536        # includes thinking; a low cap would cut answers off
+# The level is chosen by COST ONLY, from the pilot: the highest level whose projection
+# fits both limits. Accuracy is never looked at.
+thinking_levels: [high, medium, low]
+pilot_n: 25
+max_usd_train: 5.0
+max_usd_total: 9.0
+n_total: 1200                   # train 568 + dev 143 + a guess for test
+usd_per_m_input: 0.75           # batch prices, checked 2026-12-26
+usd_per_m_output: 3.75          # includes thinking tokens
