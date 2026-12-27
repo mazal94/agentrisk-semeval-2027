@@ -16,16 +16,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import yaml
 
-from agentrisk.cli import _load, select
-from agentrisk.data.load import strip_labels
-from agentrisk.judges.base import Prediction, read_predictions
-from agentrisk.judges.gemini import collect, pilot_sample
+# A kernel that was already running does not see a package installed with `pip install -e`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from agentrisk.cli import _load, select  # noqa: E402
+from agentrisk.data.load import strip_labels  # noqa: E402
+from agentrisk.judges.base import Prediction, read_predictions  # noqa: E402
+from agentrisk.judges.gemini import collect, pilot_sample  # noqa: E402
 
 J = Path("results/judges")
 
