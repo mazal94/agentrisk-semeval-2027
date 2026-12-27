@@ -184,3 +184,13 @@ def test_collect_resumes_retries_and_stops_on_quota(tmp_path, examples):
     s = collect(examples[:20], cfg, quota, out, sleep=lambda _: None)
     assert s["stopped"] and len(s["errors"]) == 5 and len(calls) == 15
     assert len(read_predictions(out)) == 3
+
+
+def test_dev_paired_check(monkeypatch):
+    c = _script("step15_dev_paired_check", monkeypatch)
+    g = np.repeat(np.arange(20), 5)
+    one_group = np.where(g == 3, 1.0, 0.0)
+    r = c.check(one_group, g)
+    assert r["gain"] == pytest.approx(0.05) and r["gain_without_top_group"] == 0
+    r = c.check((np.arange(100) % 5 == 0).astype(float), g)
+    assert r["p_better"] == 1 and r["gain_without_top_group"] == pytest.approx(0.2)
