@@ -22,7 +22,7 @@ from agentrisk.judges.base import Prediction
 from agentrisk.submit.write import read_submission, validate_predictions
 
 ROOT = Path(__file__).resolve().parents[1]
-JUDGES = ("qwen38_27b_awq_v1", "gemma4_31b_qat_v1")
+JUDGES = ("qwen38_27b_awq_v1", "gemma4_31b_qat_v1", "gemini38_flash_colab_v1")
 
 
 def _dist(y: int, rng: np.random.Generator, noise: float) -> list[float]:
@@ -100,6 +100,10 @@ def test_test_day_zip_is_valid_aligned_and_deterministic(world):
     assert (pred == np.array(world["y"])).mean() > 0.9  # rows stayed aligned with their ids
     side = json.loads(out.with_suffix(".json").read_text())
     assert side["n_target"] == 300 and side["fit_rows"] == 568 and not side["fit_dev"]
+    assert side["system"].startswith("S2") and "gemini38_flash_colab_v1" in side["system"]
+    fb = read_submission(out.with_name("s1_test_s1_fallback.zip"))  # S1 fallback is written too
+    validate_predictions(fb, world["ids"])
+    assert (np.array([fb[i] for i in world["ids"]]) == np.array(world["y"])).mean() > 0.9
 
     out2 = world["tmp"] / "sub" / "again.zip"
     world["run"](*args[:-1], str(out2))
@@ -137,3 +141,17 @@ def test_guards(world):
         world["run"](
             "--hf", "--test-dir", str(world["test_dir"]), "--target", "dev", "--out", "x.zip"
         )
+
+
+def test_missing_gemini_answer_refuses_s2_but_keeps_s1_fallback(world):
+    path = world["tmp"] / "results" / "judges" / f"{JUDGES[2]}_test.jsonl"
+    path.write_text("\n".join(path.read_text().splitlines()[1:]) + "\n")
+    out = world["tmp"] / "sub" / "s2.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"stale")  # a stale S2 ZIP from an earlier run must be removed
+    with pytest.raises(SystemExit, match="S2 NOT built"):
+        world["run"](
+            "--hf", "--test-dir", str(world["test_dir"]), "--target", "test", "--out", str(out)
+        )
+    assert not out.exists()
+    validate_predictions(read_submission(out.with_name("s2_s1_fallback.zip")), world["ids"])
