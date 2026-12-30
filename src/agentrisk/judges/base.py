@@ -15,6 +15,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from agentrisk.data.schema import Example, input_sha
+
 LEVEL_TOKENS = ("1", "2", "3", "4", "5")
 FLOOR_LOGPROB = -30.0
 TOP_LOGPROBS = 20
@@ -27,6 +29,7 @@ class Prediction(BaseModel):
     parsed_severity: int | None = None  # what the model wrote, if it wrote it
     n_prompt_tokens: int | None = None
     judge: str = ""
+    input_sha: str | None = None  # data.schema.input_sha; None in files made before Dec 30
 
 
 def dist_from_logprobs(top: Mapping[str, float]) -> list[float]:
@@ -47,12 +50,15 @@ def dist_from_logprobs(top: Mapping[str, float]) -> list[float]:
 
 
 def level_position(steps: list[tuple[Mapping[str, float], str]]) -> Mapping[str, float]:
-    """Pick the generated position where the level digit is decided.
+    """Pick the generated position where the level digit is decided: the first one where
+    a level was sampled, so that markdown such as "**3" is read at the digit.
 
     `steps` is [(top_logprobs, sampled_token_text), ...] for the tokens generated
-    after "Severity:". Whitespace-only tokens are skipped; the first other position
-    is the one whose logprobs hold the 1..5 distribution.
+    after "Severity:". Without a sampled level, the first non-blank position is used.
     """
+    for top, sampled in steps:
+        if sampled.strip() in LEVEL_TOKENS:
+            return top
     for top, sampled in steps:
         if sampled.strip():
             return top
@@ -78,6 +84,32 @@ def read_predictions(path: Path) -> dict[str, Prediction]:
                 raise ValueError(f"{path}: duplicate example_id {p.example_id}")
             out[p.example_id] = p
     return out
+
+
+def cached_predictions(path: Path, examples: list[Example]) -> dict[str, Prediction]:
+    """The answers to resume from. Cuts off a half-written last line (a disconnect), and
+    refuses answers that were given for another text under the same example_id."""
+    if path.exists() and (raw := path.read_bytes()) and not raw.endswith(b"\n"):
+        path.with_suffix(".partial.bak").write_bytes(raw)
+        path.write_bytes(raw[: raw.rfind(b"\n") + 1])
+    done = read_predictions(path)
+    check_inputs(done, examples, str(path))
+    return done
+
+
+def check_inputs(
+    preds: dict[str, Prediction], examples: list[Example], where: str, required: bool = False
+) -> None:
+    """`required`: answers without a fingerprint are refused too (the test set)."""
+    bad = [
+        e.example_id
+        for e in examples
+        if (p := preds.get(e.example_id))
+        and p.input_sha != input_sha(e)
+        and (required or p.input_sha is not None)
+    ]
+    if bad:
+        raise ValueError(f"{where}: {len(bad)} answers are for other inputs, e.g. {bad[:3]}")
 
 
 def append_predictions(path: Path, preds: list[Prediction]) -> None:
