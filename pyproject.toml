@@ -6,7 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
   "numpy>=1.26",
   "pandas>=2.1",
-  "scikit-learn>=1.4",
+  "scikit-learn>=1.4,<1.14",  # LogisticRegression(C=...) is removed in 1.14
   "pydantic>=2.6",
   "pyyaml>=6.0",
   "typer>=0.12",
