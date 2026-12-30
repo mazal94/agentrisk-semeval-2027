@@ -1,4 +1,4 @@
-# ruff: noqa: E402, E501, E701, E702, E741
+# ruff: noqa: B023, E402, E501, E701, E702, E731, E741
 """Which three systems to submit if the best of three counts. Saved predictions only."""
 
 import itertools
