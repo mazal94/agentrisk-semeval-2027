@@ -43,6 +43,8 @@ def _write_judges(base: Path, split: str, ids: list[str], ys: list[int], seed: i
             ).model_dump_json()
             for i, y in zip(ids, ys, strict=True)
         ]
+        # each judge file in its own random order: a join by position instead of id must fail
+        lines = [lines[k] for k in rng.permutation(len(lines))]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
