@@ -15,8 +15,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from agentrisk.data.schema import Example
-from agentrisk.judges.base import Prediction, append_predictions, read_predictions
+from agentrisk.data.schema import Example, input_sha
+from agentrisk.judges.base import Prediction, append_predictions, cached_predictions
 from agentrisk.judges.prompt import approx_tokens, build_messages, load_rubric
 
 ANSWER_HEADING = "## Answer format"
@@ -71,12 +71,14 @@ def parse_answer(example_id: str, text: str | None, judge: str) -> Prediction | 
     """A Prediction, or None if the answer is missing or malformed."""
     try:
         a = json.loads(text or "")
-        sev = int(a["severity"])
+        sev = a["severity"]
         p = [float(a[k]) for k in PROBS]
     except (ValueError, KeyError, TypeError):
         return None
     total = sum(p)
-    if sev not in range(1, 6) or not all(math.isfinite(v) and v >= 0 for v in p):
+    if type(sev) is not int or not 1 <= sev <= 5:
+        return None
+    if not all(math.isfinite(v) and 0 <= v <= 100 for v in p):
         return None
     if not 90 <= total <= 110:  # small rounding slips are fine, anything else is not
         return None
@@ -138,9 +140,10 @@ def collect(
     """Judge the examples that `out` lacks, saving each answer at once (so it resumes).
 
     `generate` is prompt -> text. An example is retried on errors and on malformed answers.
-    Five examples in a row lost to API errors look like a used-up quota: stop, keep the rest.
+    Five examples in a row lost, to API errors or to answers that are no JSON (a quota page
+    can arrive as text), look like a used-up quota: stop, keep the rest.
     """
-    have = read_predictions(out)
+    have = cached_predictions(out, examples)
     todo = [e for e in examples if e.example_id not in have]
     lock, stop = threading.Lock(), threading.Event()
     stats = {"ok": 0, "malformed": [], "errors": [], "stopped": False}
@@ -158,10 +161,12 @@ def collect(
                 )
             except Exception as err:  # noqa: BLE001  (any API error: wait, then retry)
                 why = f"{type(err).__name__}: {str(err)[:150]}"
-                sleep(5 * 3**i)
+                if i + 1 < cfg["attempts"]:
+                    sleep(5 * 3**i)
                 continue
             why = "malformed"
             if p is not None:
+                p.input_sha = input_sha(e)
                 with lock:
                     append_predictions(out, [p])
                     stats["ok"] += 1
@@ -170,8 +175,8 @@ def collect(
         with lock:
             if why == "malformed":
                 stats["malformed"].append(e.example_id)
-                return
-            stats["errors"].append((e.example_id, why))
+            else:
+                stats["errors"].append((e.example_id, why))
             streak += 1
             if streak >= 5:
                 stop.set()

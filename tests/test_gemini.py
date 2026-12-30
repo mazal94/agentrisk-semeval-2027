@@ -66,6 +66,8 @@ def test_parse_answer():
         _answer(sev=6),
         _answer(p=(0, 0, 0, 0, 0)),
         _answer(p=(-5, 5, 60, 40, 0)),
+        _answer(p=(105, 0, 0, 0, 0)),
+        _answer(sev=3.8),
     ]
     assert all(parse_answer("a", t, "j") is None for t in bad)
 
@@ -184,6 +186,8 @@ def test_collect_resumes_retries_and_stops_on_quota(tmp_path, examples):
     s = collect(examples[:20], cfg, quota, out, sleep=lambda _: None)
     assert s["stopped"] and len(s["errors"]) == 5 and len(calls) == 15
     assert len(read_predictions(out)) == 3
+    s = collect(examples[:20], cfg, lambda _: "quota exceeded", out, sleep=lambda _: None)
+    assert s["stopped"] and len(s["malformed"]) == 5  # an error page as text stops it too
 
 
 def test_dev_paired_check(monkeypatch):

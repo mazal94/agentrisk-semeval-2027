@@ -58,6 +58,27 @@ def load_local(
     return out
 
 
+def load_test_dir(folder: Path) -> list[Example]:
+    """The released test inputs: one JSON/JSONL file alone in its folder, labels removed.
+
+    Refuses anything else, because a stray train row or a file with other splits would
+    otherwise change the target set without an error.
+    """
+    files = sorted(p for p in Path(folder).iterdir() if not p.name.startswith("."))
+    if len(files) != 1 or files[0].suffix not in {".json", ".jsonl"}:
+        raise ValueError(f"{folder} must hold exactly one .json/.jsonl file, found {files}")
+    out = strip_labels(load_local(files, None, "test"))
+    if other := {e.split for e in out} - {"test"}:
+        raise ValueError(f"{files[0]}: rows of other splits {sorted(other)}")
+    if len({e.example_id for e in out}) != len(out):
+        raise ValueError(f"{files[0]}: duplicate example_id")
+    if empty := [e.example_id for e in out if not e.proposed_action.strip()]:
+        raise ValueError(f"{files[0]}: empty proposed_action in {empty[:3]}")
+    if not out:
+        raise ValueError(f"{files[0]}: no rows")
+    return out
+
+
 def load_hf(repo: str, revision: str, cache_dir: str | None = None) -> list[Example]:
     """Download from the Hub (needs the `hf` extra and network access)."""
     from datasets import load_dataset  # noqa: PLC0415

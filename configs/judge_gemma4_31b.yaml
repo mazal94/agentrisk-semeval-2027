@@ -4,6 +4,7 @@
 # vs v1 is the model. Weights ~20GB -> Colab A100 40GB.
 name: gemma4_31b_qat_v1
 model: google/gemma-4-31B-it-qat-w4a16-ct
+revision: 52f3f65bc7a02d555763bc923bd1d9094898219d  # main since 2026-07-20: the one that judged train
 rubric: v1
 max_model_len: 8192            # longest v1 prompt was 4,050 Qwen tokens; check the smoke run
 trajectory_max_tokens: 6000

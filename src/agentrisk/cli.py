@@ -15,7 +15,7 @@ import yaml
 
 from agentrisk.baselines.simple import knn_scores, median_baseline
 from agentrisk.data.folds import iter_folds, load_folds, make_folds, save_folds
-from agentrisk.data.load import load_hf, load_local, select, strip_labels
+from agentrisk.data.load import load_hf, load_local, load_test_dir, select, strip_labels
 from agentrisk.data.schema import Example
 from agentrisk.eval.bootstrap import paired_bootstrap
 from agentrisk.eval.metrics import apply_thresholds, fit_thresholds, report
@@ -267,7 +267,9 @@ def judge(
             raise typer.BadParameter(f"config name {cfg['name']} has no _{old} tag to replace")
         cfg["name"] = cfg["name"].replace(f"_{old}", f"_{rubric}", 1)
         cfg["rubric"] = rubric
-    allx = _load(data_dir, hf, default_split="test" if subset == "test" else None)
+    if subset == "test" and (hf or data_dir is None):
+        raise typer.BadParameter("--subset test needs --data-dir with the test file, without --hf")
+    allx = [] if subset == "test" else _load(data_dir, hf)
     train = select(allx, "train")
     if subset == "dev":
         if not allow_lockbox:
@@ -278,9 +280,7 @@ def judge(
     elif subset == "test":
         if fewshot:
             raise typer.BadParameter("few-shot on test is not supported")
-        exs = strip_labels(select(allx, "test"))
-        if not exs:
-            raise typer.BadParameter("no test examples in the pinned HF revision")
+        exs = load_test_dir(data_dir)
     elif subset == "pilot":
         keep = set(pilot_ids(train))
         exs = [e for e in train if e.example_id in keep]
