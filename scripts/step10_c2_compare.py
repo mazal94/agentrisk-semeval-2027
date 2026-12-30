@@ -50,8 +50,8 @@ def say(s: str = "") -> None:
     OUT.append(s)
 
 
-def fit_predict(F, X34, y, tr, te):
-    """Frozen S1 stacker; X34 (or None) is appended only for the c=3 classifier."""
+def fit_q(F, X34, y, tr, te):
+    """Frozen S1 stacker, P(Y>1..4); X34 (or None) is appended only for the c=3 classifier."""
     gt = []
     for c in range(1, 5):
         A = F if (X34 is None or c != 3) else np.hstack([F, X34])
@@ -62,8 +62,11 @@ def fit_predict(F, X34, y, tr, te):
         m = make_pipeline(StandardScaler(), LogisticRegression(C=0.3, max_iter=2000))
         m.fit(A[tr], yt)
         gt.append(m.predict_proba(A[te])[:, 1])
-    q = np.minimum.accumulate(np.array(gt).T, axis=1)
-    return 1 + (q > 0.5).sum(1)
+    return np.minimum.accumulate(np.array(gt).T, axis=1)
+
+
+def fit_predict(F, X34, y, tr, te):
+    return 1 + (fit_q(F, X34, y, tr, te) > 0.5).sum(1)
 
 
 def cv(F, X34, y, folds):

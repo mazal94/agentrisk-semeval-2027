@@ -5,6 +5,7 @@ import random
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from agentrisk.data.load import load_test_dir
@@ -82,8 +83,30 @@ def test_s2_with_fallback(fs):
     truth = {f"test{i}": 1 + i % 5 for i in range(20)}
     assert read_submission(tmp / "sub/s2.zip") == truth
     assert read_submission(tmp / "sub/s2_s1_fallback.zip") == truth
+    assert read_submission(tmp / "sub/s2_mean.zip") == truth
+    assert json.loads((tmp / "sub/s2_mean.json").read_text())["system"].startswith("MEAN of S1")
     assert "gemini38" in json.loads((tmp / "sub/s2.json").read_text())["system"]
     assert "gemini" not in json.loads((tmp / "sub/s2_s1_fallback.json").read_text())["system"]
+
+
+def test_mean_is_taken_per_row_from_the_probabilities(fs, monkeypatch):
+    m, run, tmp = fs
+    q = [[0.9, 0.8, 0.4, 0.1], [0.9, 0.9, 0.9, 0.3]]  # S1, then S2
+    calls = []
+
+    def fake(F, _x, _y, _tr, te):
+        calls.append(F.shape[1])
+        out = np.tile(q[len(calls) - 1], (te.sum(), 1))
+        out[0] = 0.0
+        return out
+
+    monkeypatch.setattr(m, "fit_q", fake)
+    run("--out", "sub/s2.zip")
+    got = [
+        list(read_submission(tmp / f"sub/{f}.zip").values())[:2]
+        for f in ("s2_s1_fallback", "s2_mean", "s2")
+    ]
+    assert got == [[1, 3], [1, 4], [1, 4]] and calls[0] < calls[1]
 
 
 def test_incomplete_gemini_refuses_s2_but_leaves_s1(fs):
@@ -94,6 +117,7 @@ def test_incomplete_gemini_refuses_s2_but_leaves_s1(fs):
     with pytest.raises(SystemExit, match="S2 NOT built.*1 test ids"):
         run("--out", "sub/s2.zip")
     assert not (tmp / "sub/s2.zip").exists()
+    assert not (tmp / "sub/s2_mean.zip").exists()
     assert len(read_submission(tmp / "sub/s2_s1_fallback.zip")) == 20
     path.unlink()
     run("--system", "s1", "--out", "sub/s1.zip")

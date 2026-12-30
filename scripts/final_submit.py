@@ -4,9 +4,14 @@
     S2 (default) = stacker(Qwen v1 + Gemma 4 31B + Gemini 3.8 Flash)
     S1 (fallback) = stacker(Qwen v1 + Gemma 4 31B)
 
-An S2 run writes the S1 ZIP first, next to it (<out>_s1_fallback.zip). If Gemini is not
-complete for every example, S2 is refused and S1 is submitted as a whole: the systems are
-never mixed row by row.
+    MEAN          = per example, the mean of the P(Y>k) of S1 and S2, then the same > 0.5 rule
+
+An S2 run writes three ZIPs: S1 first (<out>_s1_fallback.zip), then S2 (<out>) and MEAN
+(<out>_mean.zip). If Gemini is not complete for every example, S2 and MEAN are refused and
+S1 is submitted as a whole: rows are never taken from different systems. Every example is
+decided on its own; nothing is fitted on, or calibrated to, the target rows.
+
+If the best of three submissions counts, submit S1, MEAN, S2, in this order.
 
 The stacker (4 L2 LRs, C=0.3, standardized, on log P(1..5) + EV per judge; monotone
 via cumulative min; label = 1 + #(q > 0.5)) is fit on TRAIN, or on TRAIN + DEV with
@@ -39,7 +44,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from step6_model2_compare import feats  # noqa: E402
-from step10_c2_compare import fit_predict  # noqa: E402
+from step10_c2_compare import fit_q  # noqa: E402
 
 from agentrisk.cli import _load, select  # noqa: E402
 from agentrisk.data.load import load_test_dir, strip_labels  # noqa: E402
@@ -127,16 +132,22 @@ def main() -> None:
         parts = [*((sp, by_split[sp]) for sp in fit_splits), (args.target, target)]
         return np.vstack([dists(Path(f"{J}{name}_{sp}.jsonl"), xs, name, sp) for sp, xs in parts])
 
-    def build(system: str, out: Path) -> np.ndarray:
-        F = feats(*[block(JUDGES[j]) for j in SYSTEMS[system]])
-        pred = fit_predict(F, None, y, tr, ~tr)
+    def stack(system: str) -> np.ndarray:
+        return fit_q(feats(*[block(JUDGES[j]) for j in SYSTEMS[system]]), None, y, tr, ~tr)
+
+    def write(system: str, q: np.ndarray, out: Path) -> np.ndarray:
+        used = SYSTEMS["s2" if system == "mean" else system]
+        what = " + ".join(JUDGES[j] for j in used)
+        pred = 1 + (q > 0.5).sum(1)
         labels = dict(zip(tgt_ids, pred.tolist(), strict=True))
         tmp = out.with_suffix(".tmp")  # a ZIP gets its final name only once it reads back right
         write_submission(labels, tgt_ids, tmp)
         if read_submission(tmp) != labels:
             raise SystemExit(f"{tmp} does not read back as written")
         side = {
-            "system": f"{system.upper()} stack({' + '.join(JUDGES[j] for j in SYSTEMS[system])})",
+            "system": f"MEAN of S1 and S2 ({what})"
+            if system == "mean"
+            else f"{system.upper()} stack({what})",
             "fit_rows": len(fit_ids),
             "fit_dev": args.fit_dev,
             "target": args.target,
@@ -148,7 +159,7 @@ def main() -> None:
                 f"{JUDGES[j]}_{sp}": hashlib.sha256(
                     Path(f"{J}{JUDGES[j]}_{sp}.jsonl").read_bytes()
                 ).hexdigest()
-                for j in SYSTEMS[system]
+                for j in used
                 for sp in [*fit_splits, args.target]
             },
             "zip": str(out),
@@ -160,18 +171,23 @@ def main() -> None:
 
     out = Path(args.out)
     fallback = out.with_name(f"{out.stem}_s1_fallback.zip")
-    for old in (out, fallback):  # nothing from an earlier run may survive a refused one
+    mean = out.with_name(f"{out.stem}_mean.zip")
+    for old in (out, fallback, mean):  # nothing from an earlier run may survive a refused one
         old.unlink(missing_ok=True)
         old.with_suffix(".json").unlink(missing_ok=True)
     if args.system == "s1":
-        build("s1", out)
+        write("s1", stack("s1"), out)
         return
-    s1 = build("s1", fallback)
+    q1 = stack("s1")
+    s1 = write("s1", q1, fallback)
     try:
-        s2 = build("s2", out)
+        q2 = stack("s2")
+        s2 = write("s2", q2, out)
+        avg = write("mean", (q1 + q2) / 2, mean)
     except (SystemExit, ValueError) as err:
         raise SystemExit(f"S2 NOT built: {err}. Finish Gemini, or submit {fallback}") from err
-    print(f"S2 changes {int((s1 != s2).sum())} of {len(tgt_ids)} labels vs S1")
+    for name, p in (("S2", s2), ("MEAN", avg)):
+        print(f"{name} changes {int((s1 != p).sum())} of {len(tgt_ids)} labels vs S1")
 
 
 if __name__ == "__main__":
