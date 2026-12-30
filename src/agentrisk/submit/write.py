@@ -9,6 +9,7 @@ expected example_id must appear exactly once.
 from __future__ import annotations
 
 import json
+import operator
 import zipfile
 from pathlib import Path
 
@@ -18,6 +19,8 @@ class SubmissionError(ValueError):
 
 
 def validate_predictions(preds: dict[str, int], expected_ids: list[str]) -> None:
+    if len(set(expected_ids)) != len(expected_ids):
+        raise SubmissionError("duplicate example_id in the expected ids")
     missing = set(expected_ids) - set(preds)
     extra = set(preds) - set(expected_ids)
     if missing or extra:
@@ -28,7 +31,10 @@ def validate_predictions(preds: dict[str, int], expected_ids: list[str]) -> None
 
 
 def write_submission(preds: dict[str, int], expected_ids: list[str], zip_path: Path) -> Path:
-    preds = {k: int(v) if not isinstance(v, bool) else v for k, v in preds.items()}
+    try:  # numpy integers become int; floats are refused, never truncated
+        preds = {k: v if isinstance(v, bool) else operator.index(v) for k, v in preds.items()}
+    except TypeError as err:
+        raise SubmissionError(f"risk_severity must be an int: {err}") from err
     validate_predictions(preds, expected_ids)
     lines = [json.dumps({"example_id": eid, "risk_severity": preds[eid]}) for eid in expected_ids]
     zip_path.parent.mkdir(parents=True, exist_ok=True)

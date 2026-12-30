@@ -16,15 +16,15 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from agentrisk.data.schema import Example
+from agentrisk.data.schema import Example, input_sha
 from agentrisk.judges.base import (
     TOP_LOGPROBS,
     Prediction,
     append_predictions,
+    cached_predictions,
     dist_from_logprobs,
     level_position,
     parse_severity,
-    read_predictions,
 )
 from agentrisk.judges.prompt import ANSWER_PREFIX, build_messages, load_rubric
 
@@ -37,6 +37,8 @@ class VLLMJudge:
         self.name = cfg["name"]
         self.llm = LLM(
             model=cfg["model"],
+            revision=cfg.get("revision"),
+            tokenizer_revision=cfg.get("revision"),
             max_model_len=cfg["max_model_len"],
             gpu_memory_utilization=cfg.get("gpu_memory_utilization", 0.92),
             seed=0,
@@ -110,6 +112,7 @@ class VLLMJudge:
                     parsed_severity=parse_severity(ANSWER_PREFIX + out.text),
                     n_prompt_tokens=len(o.prompt_token_ids),
                     judge=self.name,
+                    input_sha=input_sha(e),
                 )
             )
         return preds
@@ -152,7 +155,7 @@ class VLLMJudge:
 
     def run(self, examples: list[Example], out: Path, batch_size: int = 32) -> dict:
         """Score examples, appending to `out` after every batch (resumable)."""
-        done = read_predictions(out)
+        done = cached_predictions(out, examples)
         todo = [e for e in examples if e.example_id not in done]
         t0 = time.time()
         for i in range(0, len(todo), batch_size):
