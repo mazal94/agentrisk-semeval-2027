@@ -16,6 +16,7 @@ read: the target split is loaded with labels stripped and no metric is computed.
 --fit-dev uses dev labels as training data. Only use it once the rules are checked
 (organizers) and after the last dev-based check, since dev is then no longer held out.
 
+    pip install -e ".[hf,gpu]" -c constraints-testday.txt
     # data/test holds only the released test file; judges first (GPU):
     agentrisk judge --data-dir data/test --config configs/judge_qwen27b.yaml --subset test
     agentrisk judge --data-dir data/test --config configs/judge_gemma4_31b.yaml --subset test
